@@ -1,6 +1,6 @@
 //! The sign-in with ChatGPT and its renewal.
 
-use std::fs::{self, Permissions};
+use std::fs::{self, File, Permissions};
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::join;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use url::Url;
 
 use crate::openai::{Computer, ISSUED, OFFLINE, PLAN, new_key};
@@ -134,8 +134,10 @@ async fn an_old_link_does_not_end_the_sign_in() {
 /// Two sign-ins at the same time could save an older result over a newer one.
 #[tokio::test]
 async fn a_sign_in_keeps_its_port_until_it_has_saved_the_result() {
-    let computer = Computer::new().await;
-    computer.openai.answers().keys_time = Duration::from_millis(200);
+    let computer = Computer::signed_in().await;
+    // Another program holds the lock, so the sign-in waits before it saves.
+    let lock = File::open(computer.path().with_extension("lock")).unwrap();
+    lock.lock().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let browse = |link: &Url| {
@@ -144,12 +146,17 @@ async fn a_sign_in_keeps_its_port_until_it_has_saved_the_result() {
     let chatgpt = computer.chatgpt();
     let sign_in = chatgpt.sign_in(listener, browse);
     let second = async {
-        until(|| !computer.openai.exchanges().is_empty()).await;
-        TcpListener::bind(address).await
+        until(|| computer.openai.exchanges().len() == 2).await;
+        sleep(Duration::from_millis(300)).await;
+        assert_eq!(computer.file()["access"]["access_token"], "access-1");
+        let second = TcpListener::bind(address).await;
+        lock.unlock().unwrap();
+        second
     };
     let (result, second) = join!(sign_in, second);
     result.unwrap();
     assert_eq!(second.unwrap_err().kind(), ErrorKind::AddrInUse);
+    assert_eq!(computer.file()["access"]["access_token"], "access-2");
     TcpListener::bind(address).await.unwrap();
 }
 
@@ -376,7 +383,7 @@ async fn a_question_with_an_older_token_does_not_disturb_a_renewal() {
         (old, chatgpt.access_token().await)
     };
     let (first, (old, last)) = join!(chatgpt.access_token(), others);
-    assert_eq!(old.unwrap(), "access-2");
+    assert_eq!(old.unwrap(), ("access-2".into(), false));
     for result in [first, last] {
         let error = result.unwrap_err();
         assert!(matches!(error, ChatGptError::Unavailable(_)), "{error}");

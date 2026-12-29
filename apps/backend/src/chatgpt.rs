@@ -319,18 +319,20 @@ impl ChatGpt {
         if tokens.expires_at - Utc::now().timestamp() > RENEW_BEFORE_S {
             return Ok(tokens.access_token);
         }
-        self.renew(tokens.access_token).await
+        let (token, _) = self.renew(tokens.access_token).await?;
+        Ok(token)
     }
 
-    /// An access token instead of this one, which expires soon or was refused. While a
-    /// renewal of it runs, all callers get the result of that one.
-    pub async fn renew(&self, old: String) -> Result<String, ChatGptError> {
+    /// An access token instead of this one, which expires soon or was refused, and whether
+    /// it comes from a renewal. While a renewal of it runs, all callers get the result of
+    /// that one.
+    pub async fn renew(&self, old: String) -> Result<(String, bool), ChatGptError> {
         let result = {
             let mut last = self.0.last.lock().expect("no code panics with this lock");
             let (_, tokens) = self.0.file.tokens()?;
             if tokens.access_token != old {
                 // It is already replaced. Another renewal can run for the new one.
-                return Ok(tokens.access_token);
+                return Ok((tokens.access_token, false));
             }
             match &*last {
                 Some(last) if last.old == old && !last.task.is_finished() => last.result.clone(),
@@ -342,7 +344,7 @@ impl ChatGpt {
                 }
             }
         };
-        result.await
+        Ok((result.await?, true))
     }
 
     fn start_renewal(&self, old: String) -> Renewal {

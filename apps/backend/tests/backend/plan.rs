@@ -1,5 +1,7 @@
 //! Replies through the ChatGPT plan.
 
+use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -301,6 +303,48 @@ async fn a_refused_question_does_not_end_the_sign_in() {
     assert_eq!(client.ask("t", "hi").await.unwrap(), "back");
 }
 
+/// Puts another token into the sign-in file, as a renewal or a new sign-in does.
+fn replace_token(path: &Path, token: &str) {
+    let mut file: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    file["access"]["access_token"] = token.into();
+    fs::write(path, file.to_string()).unwrap();
+}
+
+/// Another question renews the token, and then the user removes the access in ChatGPT.
+#[tokio::test]
+async fn a_question_with_an_older_token_notices_the_end_of_the_sign_in() {
+    let computer = Computer::signed_in().await;
+    let revoked = json!({"error": "invalid_grant"});
+    computer.openai.answers().refusal = Some((400, revoked));
+    let path = computer.path();
+    answer(&computer, move |request| {
+        if request.number == 1 {
+            replace_token(&path, "access-2");
+        }
+        failure(401, json!({}))
+    });
+    let hearth = start(&computer).await;
+    let mut client = hearth.sign_in("desk").await;
+    assert_eq!(code(&mut client).await, "sign_in_ended");
+    assert_eq!(computer.openai.questions().len(), 2);
+    assert_eq!(computer.openai.renewals().len(), 1);
+    assert_eq!(computer.file()["access"]["state"], "ended");
+}
+
+#[tokio::test]
+async fn a_question_ends_when_others_replace_each_refused_token() {
+    let computer = Computer::signed_in().await;
+    let path = computer.path();
+    answer(&computer, move |request| {
+        replace_token(&path, &format!("other-{}", request.number));
+        failure(401, json!({}))
+    });
+    let hearth = start(&computer).await;
+    let mut client = hearth.sign_in("desk").await;
+    assert_eq!(code(&mut client).await, "chatgpt_refused");
+    assert_eq!(computer.openai.questions().len(), 3);
+}
+
 /// A busy server that asks for a wait of half a second.
 fn busy() -> Response {
     let mut response = failure(503, json!({}));
@@ -466,6 +510,23 @@ async fn no_token_is_in_the_log_or_in_a_message() {
     for token in ["access-", "refresh-"] {
         assert!(!shown.contains(token), "{shown}");
     }
+}
+
+#[tokio::test]
+async fn a_token_that_a_question_takes_after_a_wait_is_not_in_the_log() {
+    let computer = Computer::signed_in().await;
+    answer(&computer, |request| match token(request) {
+        "Bearer access-1" => busy(),
+        other => failure(403, json!({"detail": other})),
+    });
+    let hearth = start(&computer).await;
+    let mut client = hearth.sign_in("desk").await;
+    client.say("t", "hi").await;
+    until(|| computer.openai.questions().len() == 1).await;
+    computer.sign_in().await.unwrap();
+    assert_eq!(client.outcome("t").await.unwrap_err().0, "chatgpt_refused");
+    let expected = "Error code: 403 - Bearer [REDACTED] - req_1";
+    assert_eq!(hearth.log().of("llm_error")[0]["error"], expected);
 }
 
 /// The user allowed the way to OpenAI, not to another computer.

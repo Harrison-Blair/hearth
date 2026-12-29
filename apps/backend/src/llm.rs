@@ -217,6 +217,7 @@ impl LlmClient {
         let body = self.body(messages);
         let mut key = self.key().await?;
         let mut renewed = false;
+        let mut replaced = false;
         let mut retries = 0;
         loop {
             keys.extend(key.clone());
@@ -244,8 +245,12 @@ impl LlmClient {
                 && !renewed
                 && let Some(old) = key
             {
-                key = Some(chatgpt.renew(old).await?);
-                renewed = true;
+                let (token, by_renewal) = chatgpt.renew(old).await?;
+                key = Some(token);
+                // The token in the file can be refused too, and then it needs a renewal.
+                // A second one from the file counts as the renewal, so that this ends.
+                renewed = by_renewal || replaced;
+                replaced = true;
                 continue;
             }
             let error = match result {
