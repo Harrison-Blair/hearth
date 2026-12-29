@@ -49,13 +49,18 @@ fn talk(
     let mut client = runtime.block_on(connecting)?;
     while wait_for_enter("Press Enter and speak.")? {
         // The default of the system can change between two recordings.
-        let recording = Microphone::find()?.record()?;
+        let microphone = Microphone::find()?;
+        let recording = microphone.record()?;
         if !wait_for_enter("recording... Press Enter to send.")? {
             break;
         }
         let clip = recording.stop()?;
-        // Without the microphone, a sound server goes on with the sound of an output.
-        Microphone::find()?;
+        // After an unplug, a sound server goes on with another source, also with the sound
+        // of an output. Then the default is another microphone, or there is none.
+        if Microphone::find()?.id()? != microphone.id()? {
+            println!("The microphone changed. Please say it again.");
+            continue;
+        }
         let text = recognizer.text(&clip);
         if text.is_empty() {
             println!("I heard no words.");

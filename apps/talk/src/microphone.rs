@@ -4,7 +4,8 @@ use std::sync::mpsc::{self, Receiver};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{
-    BufferSize, Device, ErrorKind, FromSample, I24, SampleFormat, SizedSample, Stream, StreamConfig,
+    BufferSize, Device, DeviceId, ErrorKind, FromSample, I24, SampleFormat, SizedSample, Stream,
+    StreamConfig,
 };
 use sherpa_onnx::LinearResampler;
 use thiserror::Error;
@@ -37,6 +38,11 @@ impl Microphone {
             format: supported.sample_format(),
             config,
         })
+    }
+
+    /// The same for each find of the same microphone.
+    pub fn id(&self) -> Result<DeviceId, MicrophoneError> {
+        Ok(self.device.id()?)
     }
 
     /// Records in the format of the microphone, because some take no other.
