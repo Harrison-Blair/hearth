@@ -14,7 +14,7 @@ use tokio::process::Command;
 
 const MODEL: &str = "data/models/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming";
 /// The words of the test clip of the model, from "The House of the Seven Gables".
-const WORDS: &str = "well i don't wish to see it any more observed phoebe turning away her eyes \
+pub const WORDS: &str = "well i don't wish to see it any more observed phoebe turning away her eyes \
     it is certainly very like the old portrait";
 
 pub fn model() -> PathBuf {
@@ -25,10 +25,14 @@ pub fn model() -> PathBuf {
         .join(MODEL)
 }
 
+/// The text without capitals and punctuation.
+pub fn words(text: &str) -> String {
+    text.to_lowercase().replace([',', '.', '"', '”', '“'], "")
+}
+
 /// The text has the words of the test clip, with any capitals and punctuation.
 pub fn assert_words(text: &str) {
-    let words = text.to_lowercase().replace([',', '.', '"', '”', '“'], "");
-    assert_eq!(words, WORDS, "{text:?}");
+    assert_eq!(words(text), WORDS, "{text:?}");
 }
 
 /// Reads a 16 kHz mono WAV file of 16-bit samples, and checks that it is one.
@@ -76,19 +80,35 @@ pub struct Microphone {
 
 impl Microphone {
     pub fn new(folder: &Path, sound: &[f32]) -> Self {
+        let bytes = sound.iter().flat_map(|part| part.to_le_bytes());
+        Self::start(folder, bytes.collect(), "pcm.!default pcm.pipe")
+    }
+
+    /// A microphone that takes no format but integers. Its own one has 32 bits.
+    pub fn with_integers(folder: &Path, sound: &[f32]) -> Self {
+        let integers = sound.iter().map(|part| (part * 2_f32.powi(31)) as i32);
+        let device = "pcm.!default { type linear, slave { pcm pipe, format S32_LE } }";
+        Self::start(
+            folder,
+            integers.flat_map(i32::to_le_bytes).collect(),
+            device,
+        )
+    }
+
+    /// All samples have 4 bytes.
+    fn start(folder: &Path, mut bytes: Vec<u8>, default: &str) -> Self {
         let pipe = folder.join("microphone");
         mkfifo(&pipe, Mode::S_IRWXU).unwrap();
         let configuration = folder.join("alsa.conf");
         let device = format!(
-            "pcm.!default {{ type file, slave.pcm {{ type null }}, file /dev/null, \
-             infile '{}', format raw }}\n",
+            "pcm.pipe {{ type file, slave.pcm {{ type null }}, file /dev/null, \
+             infile '{}', format raw }}\n{default}\n",
             pipe.display()
         );
         fs::write(&configuration, device).unwrap();
 
         // More silence than the pipe holds: when it is written, the sound was read.
         let second = 48_000 * 2;
-        let mut bytes: Vec<u8> = sound.iter().flat_map(|part| part.to_le_bytes()).collect();
         bytes.resize(bytes.len() + second * 4, 0);
         let (sender, heard) = mpsc::channel();
         thread::spawn(move || {

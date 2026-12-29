@@ -150,6 +150,23 @@ async fn spoken_words_are_shown_sent_and_kept() {
 
 #[tokio::test]
 #[ignore = "needs the speech model"]
+async fn a_microphone_with_integers_is_heard() {
+    let (listener, url) = listen().await;
+    let folder = folder(&url, "token");
+    let sound = to_48_khz_stereo(&test_clip());
+    let microphone = Microphone::with_integers(folder.path(), &sound);
+    let mut command = command();
+    microphone.connect(&mut command, folder.path());
+    let mut talk = start(&mut command);
+    let mut peer = Peer::accept(&listener).await;
+
+    speak(&mut talk, &microphone).await;
+
+    assert_words(&peer.question().await.1);
+}
+
+#[tokio::test]
+#[ignore = "needs the speech model"]
 async fn silence_is_not_sent_or_kept() {
     let (listener, url) = listen().await;
     let folder = folder(&url, "token");

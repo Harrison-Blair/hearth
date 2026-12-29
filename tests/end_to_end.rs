@@ -324,7 +324,8 @@ async fn spoken_and_typed_questions_share_one_conversation() {
         error.ends_with("The assistant is unavailable. Try again.\n"),
         "{error}"
     );
-    speak(&mut screen).await;
+    // The model can set other punctuation this time.
+    let words = speak(&mut screen).await;
     let (messages, reply) = requests.recv().await.unwrap();
     history.extend([assistant("The same."), user(&words)]);
     assert_eq!(messages, json!(history));

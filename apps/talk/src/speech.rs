@@ -13,6 +13,10 @@ const SHORTEST: usize = SAMPLE_RATE as usize * 3 / 2;
 /// One minute. Memory and time grow with the square of the length, and the library aborts
 /// the program for a clip of more than 6 minutes.
 const LONGEST: usize = SAMPLE_RATE as usize * 60;
+/// A longer clip is cut in the quietest [`PAUSE`] of the last 10 s before the limit.
+const SEARCH: usize = SAMPLE_RATE as usize * 10;
+/// A fifth of a second, as between two phrases.
+const PAUSE: usize = SAMPLE_RATE as usize / 5;
 
 #[derive(Debug, Error)]
 #[error("cannot load the speech model in {}: AGENTS.md has the command that downloads it", .0.display())]
@@ -41,8 +45,15 @@ impl Recognizer {
 
     /// The words in a clip of [`SAMPLE_RATE`] mono sound. Without words, this is empty.
     pub fn text(&self, clip: &[f32]) -> String {
-        let texts: Vec<_> = clip.chunks(LONGEST).map(|part| self.part(part)).collect();
-        texts.join(" ").trim().into()
+        let mut texts = Vec::new();
+        let mut rest = clip;
+        while !rest.is_empty() {
+            let (part, after) = rest.split_at(end_of_part(rest));
+            texts.push(self.part(part));
+            rest = after;
+        }
+        texts.retain(|text| !text.is_empty());
+        texts.join(" ")
     }
 
     fn part(&self, part: &[f32]) -> String {
@@ -55,6 +66,23 @@ impl Recognizer {
         let stream = self.0.create_stream();
         stream.accept_waveform(SAMPLE_RATE as i32, &padded);
         self.0.decode(&stream);
-        stream.get_result().expect("a decoded stream").text
+        let result = stream.get_result().expect("a decoded stream");
+        result.text.trim().into()
     }
+}
+
+/// The length of the first part of a clip. A cut inside a word would lose it.
+fn end_of_part(clip: &[f32]) -> usize {
+    if clip.len() <= LONGEST {
+        return clip.len();
+    }
+    let start = LONGEST - SEARCH;
+    let loudness = |place: &usize| -> f32 {
+        let sound = &clip[*place..place + PAUSE];
+        sound.iter().map(|sample| sample * sample).sum()
+    };
+    let quietest = (start..LONGEST)
+        .step_by(PAUSE)
+        .min_by(|one, other| loudness(one).total_cmp(&loudness(other)));
+    quietest.expect("the search has places") + PAUSE / 2
 }

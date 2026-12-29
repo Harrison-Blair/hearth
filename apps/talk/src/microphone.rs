@@ -3,7 +3,9 @@
 use std::sync::mpsc::{self, Receiver};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{BufferSize, Device, ErrorKind, Stream, StreamConfig};
+use cpal::{
+    BufferSize, Device, ErrorKind, FromSample, I24, SampleFormat, SizedSample, Stream, StreamConfig,
+};
 use sherpa_onnx::LinearResampler;
 use thiserror::Error;
 
@@ -15,6 +17,7 @@ pub struct MicrophoneError(#[from] cpal::Error);
 
 pub struct Microphone {
     device: Device,
+    format: SampleFormat,
     config: StreamConfig,
 }
 
@@ -24,20 +27,41 @@ impl Microphone {
         let device = cpal::default_host()
             .default_input_device()
             .ok_or(cpal::Error::new(ErrorKind::DeviceNotAvailable))?;
-        let mut config = device.default_input_config()?.config();
+        let supported = device.default_input_config()?;
+        let mut config = supported.config();
         // Pieces of 20 ms. By default, a sound server can start 2 s late and lose the end.
         config.buffer_size = BufferSize::Fixed(config.sample_rate / 50);
-        Ok(Self { device, config })
+        Ok(Self {
+            device,
+            format: supported.sample_format(),
+            config,
+        })
     }
 
+    /// Records in the format of the microphone, because some take no other.
     pub fn record(&self) -> Result<Recording, MicrophoneError> {
+        match self.format {
+            SampleFormat::U8 => self.record_as::<u8>(),
+            SampleFormat::I16 => self.record_as::<i16>(),
+            SampleFormat::I24 => self.record_as::<I24>(),
+            SampleFormat::I32 => self.record_as::<i32>(),
+            SampleFormat::F32 => self.record_as::<f32>(),
+            _ => Err(cpal::Error::new(ErrorKind::UnsupportedConfig).into()),
+        }
+    }
+
+    fn record_as<T: SizedSample>(&self) -> Result<Recording, MicrophoneError>
+    where
+        f32: FromSample<T>,
+    {
         let (sender, pieces) = mpsc::channel();
         let errors = sender.clone();
         // A send fails only after the end of the recording.
         let stream = self.device.build_input_stream(
             self.config,
-            move |piece: &[f32], _: &_| {
-                let _ = sender.send(Ok(piece.to_vec()));
+            move |piece: &[T], _: &_| {
+                let piece = piece.iter().map(|&sample| f32::from_sample_(sample));
+                let _ = sender.send(Ok(piece.collect()));
             },
             move |error| {
                 // After an overrun, the recording goes on.

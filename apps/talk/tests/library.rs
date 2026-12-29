@@ -10,7 +10,7 @@ use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
-use common::{assert_words, kept, model, read_wav, test_clip, to_48_khz_stereo};
+use common::{WORDS, assert_words, kept, model, read_wav, test_clip, to_48_khz_stereo, words};
 use hearth_talk::clips;
 use hearth_talk::microphone::convert;
 use hearth_talk::speech::Recognizer;
@@ -146,12 +146,20 @@ fn a_single_short_word_is_heard() {
 #[test]
 #[ignore = "needs the speech model"]
 fn a_recording_of_many_minutes_is_heard() {
-    // 7 minutes and 4 seconds.
+    // 7 minutes and 4 seconds, with 7 cuts.
     let clip = test_clip().repeat(57);
 
     let text = Recognizer::load(&model()).unwrap().text(&clip);
 
-    // Each of the 7 cuts can hide one.
-    let count = text.matches("Phoebe").count();
-    assert!((50..=57).contains(&count), "{count}");
+    assert_eq!(words(&text), [WORDS; 57].join(" "));
+}
+
+#[test]
+#[ignore = "needs the speech model"]
+fn a_sentence_across_the_limit_is_heard() {
+    // The first minute ends 1.6 s after the start of the sentence.
+    let mut clip = vec![0.0; 58 * 16_000 + 6_400];
+    clip.extend(test_clip());
+
+    assert_words(&Recognizer::load(&model()).unwrap().text(&clip));
 }
