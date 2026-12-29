@@ -12,7 +12,7 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
-use crate::openai::{Computer, ISSUED, PLAN, new_key};
+use crate::openai::{Computer, ISSUED, OFFLINE, PLAN, new_key};
 use crate::support::until;
 
 /// The parts of the file that a renewal does not change.
@@ -180,20 +180,64 @@ async fn a_failed_first_sign_in_does_not_lead_to_a_second_registration() {
 
 #[tokio::test]
 async fn without_the_plan_permission_the_next_sign_in_asks_again() {
-    let computer = Computer::new().await;
-    let scope = computer.openai.answers().scope.clone();
-    computer.openai.answers().scope = scope.replace(PLAN, "");
-    let error = computer.sign_in().await.unwrap_err().to_string();
-    assert!(error.contains("may not use your ChatGPT plan"), "{error}");
-    let error = computer.chatgpt().access_token().await.unwrap_err();
-    assert!(matches!(error, ChatGptError::SignInEnded(_)), "{error}");
+    let all = Computer::new().await.openai.answers().scope.clone();
+    // The second answer has no refresh token.
+    for scope in [&*all.replace(PLAN, ""), "openid profile email"] {
+        let computer = Computer::new().await;
+        computer.openai.answers().scope = scope.into();
+        let error = computer.sign_in().await.unwrap_err().to_string();
+        assert!(error.contains("may not use your ChatGPT plan"), "{error}");
+        let file = computer.file();
+        assert_eq!(file["access"], json!({"state": "without_plan"}));
+        assert_eq!(file["client_id"], ISSUED);
+        assert_eq!(file["subject"], "user-1");
+        let error = computer.chatgpt().access_token().await.unwrap_err();
+        assert!(matches!(error, ChatGptError::SignInEnded(_)), "{error}");
 
-    computer.openai.answers().scope = scope;
+        computer.openai.answers().scope = all.clone();
+        computer.sign_in().await.unwrap();
+        let link = &computer.openai.links()[1];
+        assert_eq!(link["client_id"], ISSUED);
+        assert_eq!(link["prompt"], "consent");
+        assert_eq!(computer.chatgpt().access_token().await.unwrap(), "access-2");
+    }
+}
+
+#[tokio::test]
+async fn an_id_token_is_also_checked_without_the_plan_permission() {
+    let computer = Computer::new().await;
+    computer.openai.answers().scope = "openid profile email".into();
+    computer.openai.answers().claims = json!({"nonce": "other"});
+    let error = computer.sign_in().await.unwrap_err().to_string();
+    assert!(error.contains("belongs to another sign-in"), "{error}");
+    let file = computer.file();
+    assert_eq!(file["access"], json!({"state": "not_signed_in"}));
+    assert_eq!(file["subject"], Value::Null);
+}
+
+#[tokio::test]
+async fn the_plan_permission_needs_a_refresh_token() {
+    let computer = Computer::new().await;
+    computer.openai.answers().expires_in = 30;
     computer.sign_in().await.unwrap();
-    let link = &computer.openai.links()[1];
-    assert_eq!(link["client_id"], ISSUED);
-    assert_eq!(link["prompt"], "consent");
-    assert_eq!(computer.chatgpt().access_token().await.unwrap(), "access-2");
+    let before = computer.file();
+    let scope = computer.openai.answers().scope.clone();
+    computer.openai.answers().scope = scope.replace(OFFLINE, "");
+
+    let error = computer.sign_in().await.unwrap_err().to_string();
+    assert_eq!(error, "OpenAI sent no refresh token");
+    assert_eq!(computer.file(), before);
+
+    // The fake accepts only the last refresh token, which this file does not have.
+    let computer = Computer::new().await;
+    computer.openai.answers().expires_in = 30;
+    computer.sign_in().await.unwrap();
+    let before = computer.file();
+    computer.openai.answers().scope = scope.replace(OFFLINE, "");
+    let error = computer.chatgpt().access_token().await.unwrap_err();
+    assert!(matches!(error, ChatGptError::Unavailable(_)), "{error}");
+    assert_eq!(error.to_string(), "OpenAI sent no refresh token");
+    assert_eq!(computer.file(), before);
 }
 
 /// The user can take the permission back in the settings of ChatGPT.
@@ -261,6 +305,34 @@ async fn two_questions_at_the_same_time_renew_once() {
     let after = computer.file();
     assert_eq!(registration(&after), registration(&before));
     assert_eq!(after["access"]["refresh_token"], "refresh-2");
+}
+
+#[tokio::test]
+async fn two_questions_at_the_same_time_share_a_failed_renewal() {
+    let computer = Computer::new().await;
+    computer.openai.answers().expires_in = 30;
+    computer.sign_in().await.unwrap();
+    computer.openai.answers().expires_in = 3600;
+    computer.openai.answers().renewal_time = Duration::from_millis(100);
+    computer.openai.answers().refusal = Some((503, json!({})));
+
+    let chatgpt = computer.chatgpt();
+    let (a, b) = join!(chatgpt.access_token(), chatgpt.access_token());
+    for result in [a, b] {
+        let error = result.unwrap_err();
+        assert!(matches!(error, ChatGptError::Unavailable(_)), "{error}");
+    }
+    assert_eq!(computer.openai.renewals().len(), 1);
+
+    // A later question tries again. Here its chat closes, so nobody reads the result.
+    let waiting = timeout(Duration::from_millis(20), chatgpt.access_token());
+    assert!(waiting.await.is_err());
+    chatgpt.finish_renewals().await;
+    assert_eq!(computer.openai.renewals().len(), 2);
+
+    computer.openai.answers().refusal = None;
+    assert_eq!(chatgpt.access_token().await.unwrap(), "access-2");
+    assert_eq!(computer.openai.renewals().len(), 3);
 }
 
 #[tokio::test]

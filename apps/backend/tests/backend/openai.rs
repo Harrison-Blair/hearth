@@ -26,6 +26,8 @@ use url::Url;
 use crate::support::{Request, started};
 
 pub const PLAN: &str = "chatgpt.tokens.use.direct";
+/// The permission that brings a refresh token.
+pub const OFFLINE: &str = "offline_access";
 const SCOPES: &str =
     "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
 const RESOURCE: &str = "https://api.openai.com/v1";
@@ -166,13 +168,16 @@ impl OpenAi {
         records.tokens += 1;
         let number = records.tokens;
         let answers = self.answers();
-        json!({
+        let mut tokens = json!({
             "access_token": format!("access-{number}"),
-            "refresh_token": format!("refresh-{number}"),
             "token_type": "Bearer",
             "expires_in": answers.expires_in,
             "scope": answers.scope,
-        })
+        });
+        if answers.scope.contains(OFFLINE) {
+            tokens["refresh_token"] = format!("refresh-{number}").into();
+        }
+        tokens
     }
 
     fn id_token(&self) -> String {

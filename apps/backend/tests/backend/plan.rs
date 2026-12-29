@@ -1,5 +1,6 @@
 //! Replies through the ChatGPT plan.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Json;
@@ -8,6 +9,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::{StreamExt, stream};
 use hearth_protocol::ServerMessage;
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 use tokio::time::sleep;
 
 use crate::openai::{Computer, completed, delta, event, replying};
@@ -104,19 +106,43 @@ async fn the_model_chooses_the_effort_if_the_settings_do_not() {
 }
 
 #[tokio::test]
-async fn a_piece_is_sent_at_once_and_the_reply_ends_with_its_last_event() {
+async fn a_piece_reaches_the_chat_before_the_reply_is_complete() {
+    let computer = Computer::signed_in().await;
+    let received = Arc::new(Notify::new());
+    let end = received.clone();
+    answer(&computer, move |_| {
+        let end = end.clone();
+        let last = stream::once(async move {
+            end.notified().await;
+            completed()
+        });
+        streamed(stream::iter([delta("first")]).chain(last))
+    });
+    let hearth = start(&computer).await;
+    let mut client = hearth.sign_in("desk").await;
+    client.say("t", "hi").await;
+    let (turn_id, text) = ("t".into(), "first".into());
+    let piece = ServerMessage::ReplyDelta { turn_id, text };
+    assert_eq!(client.receive().await, piece);
+    received.notify_one();
+    let turn_id = "t".into();
+    assert_eq!(client.receive().await, ServerMessage::ReplyDone { turn_id });
+}
+
+#[tokio::test]
+async fn the_reply_ends_with_its_last_event() {
     let computer = Computer::signed_in().await;
     answer(&computer, |_| {
-        let first = stream::iter([delta("first"), completed()]);
+        let reply = stream::iter([delta("all"), completed()]);
         // OpenAI can keep the connection open.
-        streamed(first.chain(stream::once(async {
+        streamed(reply.chain(stream::once(async {
             sleep(Duration::from_secs(60)).await;
             String::new()
         })))
     });
     let hearth = start(&computer).await;
     let reply = hearth.sign_in("desk").await.ask("t", "hi").await;
-    assert_eq!(reply.unwrap(), "first");
+    assert_eq!(reply.unwrap(), "all");
 }
 
 #[tokio::test]

@@ -6,7 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
@@ -14,6 +14,7 @@ use axum::extract::Query;
 use axum::routing::get;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::Utc;
+use futures_util::future::{self, BoxFuture, FutureExt};
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use reqwest::{Client, Response, redirect};
@@ -22,7 +23,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
-use tokio::task::spawn_blocking;
+use tokio::task::{AbortHandle, spawn_blocking};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -97,7 +98,7 @@ impl From<String> for SignInError {
 }
 
 /// Why ChatGPT does not help. The text is for the log and contains no token.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum ChatGptError {
     /// The plan, or the part of it for hearth.
     #[error("{0}")]
@@ -154,6 +155,16 @@ struct Shared {
     addresses: Addresses,
     http: Client,
     renewals: TaskTracker,
+    /// The last renewal, which can still run.
+    last: Mutex<Option<Renewal>>,
+}
+
+/// A renewal that several questions can wait for.
+struct Renewal {
+    /// The access token that it replaces.
+    old: String,
+    task: AbortHandle,
+    result: future::Shared<BoxFuture<'static, Result<String, ChatGptError>>>,
 }
 
 /// The random values of one sign-in.
@@ -176,7 +187,8 @@ struct Callback {
 #[derive(Deserialize)]
 struct TokenResponse {
     access_token: String,
-    refresh_token: String,
+    /// A sign-in without the plan permission can come without one.
+    refresh_token: Option<String>,
     expires_in: i64,
     /// Only a sign-in needs these two.
     id_token: Option<String>,
@@ -201,6 +213,7 @@ impl ChatGpt {
             addresses,
             http,
             renewals: TaskTracker::new(),
+            last: Mutex::default(),
         })))
     }
 
@@ -269,7 +282,7 @@ impl ChatGpt {
         saved.subject = Some(subject);
         let granted = response.scope.as_deref().is_some_and(allows_plan);
         saved.access = if granted {
-            Access::Granted(response.into())
+            Access::Granted(response.tokens().map_err(SignInError)?)
         } else {
             Access::WithoutPlan
         };
@@ -305,14 +318,34 @@ impl ChatGpt {
         self.renew(tokens.access_token).await
     }
 
-    /// An access token instead of this one, which expires soon or was refused.
+    /// An access token instead of this one, which expires soon or was refused. While a
+    /// renewal of it runs, all callers get the result of that one.
     pub async fn renew(&self, old: String) -> Result<String, ChatGptError> {
+        let result = {
+            let mut last = self.0.last.lock().expect("no code panics with this lock");
+            match &*last {
+                Some(last) if last.old == old && !last.task.is_finished() => last.result.clone(),
+                _ => {
+                    let renewal = self.start_renewal(old);
+                    let result = renewal.result.clone();
+                    *last = Some(renewal);
+                    result
+                }
+            }
+        };
+        result.await
+    }
+
+    fn start_renewal(&self, old: String) -> Renewal {
         // OpenAI accepts a refresh token only once. In a task of its own, the renewal also
         // saves the new one when the chat that waits for it closes.
-        let chatgpt = self.clone();
-        let renewal = async move { chatgpt.renew_and_save(&old).await };
+        let (chatgpt, token) = (self.clone(), old.clone());
+        let renewal = async move { chatgpt.renew_and_save(&token).await };
         let renewal = self.0.renewals.spawn(renewal);
-        renewal.await.expect("a renewal does not panic")
+        let task = renewal.abort_handle();
+        let result = renewal.map(|result| result.expect("a renewal does not panic"));
+        let result = result.boxed().shared();
+        Renewal { old, task, result }
     }
 
     /// Waits for the renewals that still run. Call this before the program ends.
@@ -351,7 +384,7 @@ impl ChatGpt {
                 Err(ChatGptError::SignInEnded(reason.into()))
             }
             Ok(response) => {
-                let tokens = Tokens::from(response);
+                let tokens = response.tokens().map_err(ChatGptError::Unavailable)?;
                 let access_token = tokens.access_token.clone();
                 saved.access = Access::Granted(tokens);
                 Ok(access_token)
@@ -498,13 +531,14 @@ async fn receive(listener: TcpListener, state: String) -> Result<Callback, Strin
     callback.ok_or_else(|| "cannot receive the answer of the browser".into())
 }
 
-impl From<TokenResponse> for Tokens {
-    fn from(response: TokenResponse) -> Self {
-        Self {
-            access_token: response.access_token,
-            refresh_token: response.refresh_token,
-            expires_at: Utc::now().timestamp() + response.expires_in,
-        }
+impl TokenResponse {
+    /// The tokens to save for the use of the plan.
+    fn tokens(self) -> Result<Tokens, String> {
+        Ok(Tokens {
+            access_token: self.access_token,
+            refresh_token: self.refresh_token.ok_or("OpenAI sent no refresh token")?,
+            expires_at: Utc::now().timestamp() + self.expires_in,
+        })
     }
 }
 

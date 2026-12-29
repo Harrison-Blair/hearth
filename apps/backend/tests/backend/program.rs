@@ -4,13 +4,13 @@ use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Output, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use tempfile::TempDir;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader, Lines};
+use tokio::process::{Child, ChildStdout, Command};
 use tokio::time::{sleep, timeout};
 use url::Url;
 
@@ -329,6 +329,27 @@ async fn stops_with(signal: Signal) {
     );
 }
 
+/// Starts the sign-in and reads its first line. Another program can have the port of the
+/// browser, for example the same test in another checkout, so this waits until it is free.
+async fn start_sign_in(folder: &Path) -> (Child, String, Lines<BufReader<ChildStdout>>) {
+    let limit = Instant::now() + Duration::from_secs(60);
+    loop {
+        let mut command = program(folder, &["sign-in"]);
+        command.env("PATH", folder);
+        let mut child = command.spawn().unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        if let Some(line) = lines.next_line().await.unwrap() {
+            return (child, line, lines);
+        }
+        let output = child.wait_with_output().await.unwrap();
+        let text = errors(&output);
+        let in_use = "hearth-backend: cannot listen on 127.0.0.1:8766: ";
+        assert!(text.starts_with(in_use), "{text}");
+        assert!(Instant::now() < limit, "no free port for 60 s: {text}");
+        sleep(Duration::from_millis(200)).await;
+    }
+}
+
 /// The user refuses in the browser, so the program asks OpenAI for nothing.
 #[tokio::test]
 async fn sign_in_shows_the_link_and_opens_the_browser() {
@@ -336,16 +357,11 @@ async fn sign_in_shows_the_link_and_opens_the_browser() {
     let browser = folder.path().join("xdg-open");
     fs::write(&browser, "#!/bin/sh\necho \"$1\" > opened\n").unwrap();
     fs::set_permissions(&browser, Permissions::from_mode(0o755)).unwrap();
-    let mut command = program(folder.path(), &["sign-in"]);
-    command.env("PATH", folder.path());
-    let mut child = command.spawn().unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    for expected in [
-        "Your questions and the recent conversation will go to OpenAI.",
-        "Open this link to continue with ChatGPT:",
-    ] {
-        assert_eq!(lines.next_line().await.unwrap().unwrap(), expected);
-    }
+    let (child, first, mut lines) = start_sign_in(folder.path()).await;
+    let expected = "Your questions and the recent conversation will go to OpenAI.";
+    assert_eq!(first, expected);
+    let expected = "Open this link to continue with ChatGPT:";
+    assert_eq!(lines.next_line().await.unwrap().unwrap(), expected);
     let link = lines.next_line().await.unwrap().unwrap();
     let start = "https://auth.openai.com/api/accounts/authorize?";
     assert!(link.starts_with(start), "{link}");
