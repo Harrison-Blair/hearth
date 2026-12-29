@@ -11,22 +11,29 @@ libs/protocol/  hearth-protocol: WebSocket messages
 libs/config/    hearth-config: settings from YAML, .env and the environment
 apps/backend/   hearth-backend: server, LLM, history
 apps/chat/      hearth-chat: terminal chat
-tests/          hearth-tests: the chat together with the server
+apps/talk/      hearth-talk: push-to-talk, with the speech code in its library
+tests/          hearth-tests: the programs together
 config/         example configs; the real YAML files are gitignored
 ```
 
 `backend` and `chat` depend on `protocol` and `config`. `chat` never imports
-`backend`, and `backend` never imports `chat`. Only `tests/` imports both.
+`backend`, and `backend` never imports `chat`. `talk` uses the client and the
+settings of `chat`. Only `tests/` imports both `backend` and `chat`.
 
 ## Commands
 
-`rust-toolchain.toml` selects the Rust version, and rustup installs it.
+`rust-toolchain.toml` selects the Rust version, and rustup installs it. A build on
+Linux needs the ALSA headers (`libasound2-dev` on Ubuntu). The first build downloads
+the sherpa-onnx library.
 
 ```
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
+cargo test --locked -- --ignored   # needs the speech model, see "Talk"
 ```
+
+These tests use a fake microphone. No test records from the real one.
 
 ## Secrets
 
@@ -51,3 +58,23 @@ ready.
 
 Point `roles.fast` at a local Ollama model (`gemma4:e2b` by default) or another
 OpenAI-compatible provider. `slow` is configured but unused by the skeleton.
+
+## Talk
+
+`hearth-talk` uses the same settings as the chat. This command downloads its English
+speech model (0.6 GB):
+
+```
+mkdir -p data/models && curl -fL https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2 | tar -xj -C data/models
+```
+
+Then, with the server running:
+
+```
+cargo run -q --release --bin hearth-talk
+```
+
+Press Enter, speak, and press Enter again. The speech becomes text on this computer,
+and only the text goes to the server. Each clip stays in `data/speech/` as a 16 kHz
+mono WAV file with its text beside it. The microphone is the default one of the
+system.
