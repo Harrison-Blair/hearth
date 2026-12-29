@@ -395,29 +395,34 @@ providers: {chatgpt: {type: chatgpt}}
 roles: {fast: {provider: chatgpt, model: gpt-6.2-sol, reasoning_effort: low}}
 ";
 
-/// A sign-in file with this state.
-fn sign_in_file(state: &str) -> String {
-    format!(
+/// Writes a sign-in file with this state.
+fn write_sign_in(folder: &Path, state: &str, mode: u32) {
+    let file = folder.join("config/chatgpt.json");
+    let json = format!(
         r#"{{"ext_agent_host_id": "urn:uuid:1", "client_id": "oaiapp_1", "subject": "user-1",
             "access": {{"state": "{state}"}}}}"#
-    )
+    );
+    fs::write(&file, json).unwrap();
+    fs::set_permissions(&file, Permissions::from_mode(mode)).unwrap();
 }
 
 #[tokio::test]
 async fn the_server_needs_a_sign_in_with_the_plan_permission() {
     let folder = folder(PLAN_SETTINGS);
-    let file = folder.path().join("config/chatgpt.json");
     let missing = "hearth-backend: there is no sign-in with ChatGPT; \
                    run 'hearth-backend sign-in' first\n";
     let without_plan = "hearth-backend: the sign-in with ChatGPT does not allow the use of \
                         your plan; run 'hearth-backend sign-in' again and allow it\n";
-    for (state, message) in [
+    let open = "hearth-backend: config/chatgpt.json is open to other users; \
+                run 'chmod 600 config/chatgpt.json'\n";
+    for (file, message) in [
         (None, missing),
-        (Some("not_signed_in"), missing),
-        (Some("without_plan"), without_plan),
+        (Some(("not_signed_in", 0o600)), missing),
+        (Some(("without_plan", 0o600)), without_plan),
+        (Some(("ended", 0o644)), open),
     ] {
-        if let Some(state) = state {
-            fs::write(&file, sign_in_file(state)).unwrap();
+        if let Some((state, mode)) = file {
+            write_sign_in(folder.path(), state, mode);
         }
         let output = run(folder.path(), &["serve"]).await;
         assert_eq!(output.status.code(), Some(1));
@@ -429,7 +434,7 @@ async fn the_server_needs_a_sign_in_with_the_plan_permission() {
 async fn the_server_starts_with_an_ended_sign_in_and_the_question_says_so() {
     let folder = folder(PLAN_SETTINGS);
     let config = folder.path().join("config");
-    fs::write(config.join("chatgpt.json"), sign_in_file("ended")).unwrap();
+    write_sign_in(folder.path(), "ended", 0o600);
     fs::write(config.join("devices.yaml"), PYTHON_FILE).unwrap();
     let (_child, url) = serve(program(folder.path(), &["serve"])).await;
     let mut client = Client::connect(&url).await;

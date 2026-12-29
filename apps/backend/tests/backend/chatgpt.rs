@@ -1,6 +1,7 @@
 //! The sign-in with ChatGPT and its renewal.
 
-use std::fs;
+use std::fs::{self, Permissions};
+use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
@@ -11,6 +12,7 @@ use tokio::join;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
+use url::Url;
 
 use crate::openai::{Computer, ISSUED, OFFLINE, PLAN, new_key};
 use crate::support::until;
@@ -127,6 +129,28 @@ async fn an_old_link_does_not_end_the_sign_in() {
     result.unwrap();
     assert_eq!(computer.openai.exchanges().len(), 1);
     assert_eq!(computer.file()["client_id"], ISSUED);
+}
+
+/// Two sign-ins at the same time could save an older result over a newer one.
+#[tokio::test]
+async fn a_sign_in_keeps_its_port_until_it_has_saved_the_result() {
+    let computer = Computer::new().await;
+    computer.openai.answers().keys_time = Duration::from_millis(200);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let browse = |link: &Url| {
+        tokio::spawn(computer.openai.clone().browse(link.clone()));
+    };
+    let chatgpt = computer.chatgpt();
+    let sign_in = chatgpt.sign_in(listener, browse);
+    let second = async {
+        until(|| !computer.openai.exchanges().is_empty()).await;
+        TcpListener::bind(address).await
+    };
+    let (result, second) = join!(sign_in, second);
+    result.unwrap();
+    assert_eq!(second.unwrap_err().kind(), ErrorKind::AddrInUse);
+    TcpListener::bind(address).await.unwrap();
 }
 
 #[tokio::test]
@@ -335,6 +359,31 @@ async fn two_questions_at_the_same_time_share_a_failed_renewal() {
     assert_eq!(computer.openai.renewals().len(), 3);
 }
 
+/// A question can still have the token from before a new sign-in.
+#[tokio::test]
+async fn a_question_with_an_older_token_does_not_disturb_a_renewal() {
+    let computer = Computer::new().await;
+    computer.openai.answers().expires_in = 30;
+    computer.sign_in().await.unwrap();
+    computer.sign_in().await.unwrap();
+    computer.openai.answers().renewal_time = Duration::from_millis(200);
+    computer.openai.answers().refusal = Some((503, json!({})));
+
+    let chatgpt = computer.chatgpt();
+    let others = async {
+        wait_for_renewal(&computer).await;
+        let old = chatgpt.renew("access-1".into()).await;
+        (old, chatgpt.access_token().await)
+    };
+    let (first, (old, last)) = join!(chatgpt.access_token(), others);
+    assert_eq!(old.unwrap(), "access-2");
+    for result in [first, last] {
+        let error = result.unwrap_err();
+        assert!(matches!(error, ChatGptError::Unavailable(_)), "{error}");
+    }
+    assert_eq!(computer.openai.renewals().len(), 1);
+}
+
 #[tokio::test]
 async fn a_renewal_does_not_overwrite_a_new_sign_in() {
     let computer = Computer::new().await;
@@ -461,6 +510,26 @@ async fn only_the_owner_can_read_the_file_and_it_is_replaced_in_one_step() {
     assert_eq!(serde_json::from_reader::<_, Value>(open).unwrap(), old);
     assert_eq!(mode(), 0o600);
     assert!(!rest.exists());
+}
+
+#[tokio::test]
+async fn a_file_that_others_can_use_is_not_used() {
+    let computer = Computer::signed_in().await;
+    let set = |mode| fs::set_permissions(computer.path(), Permissions::from_mode(mode)).unwrap();
+    let path = computer.path().display().to_string();
+    let expected = format!("{path} is open to other users; run 'chmod 600 {path}'");
+    let chatgpt = computer.chatgpt();
+    for mode in [0o644, 0o640, 0o620, 0o602] {
+        set(mode);
+        assert_eq!(chatgpt.check().unwrap_err().to_string(), expected);
+        let error = chatgpt.access_token().await.unwrap_err();
+        assert!(matches!(error, ChatGptError::Unavailable(_)), "{error}");
+        assert_eq!(error.to_string(), expected);
+        assert_eq!(computer.sign_in().await.unwrap_err().to_string(), expected);
+    }
+    assert_eq!(computer.openai.links().len(), 1);
+    set(0o600);
+    assert_eq!(chatgpt.access_token().await.unwrap(), "access-1");
 }
 
 #[tokio::test]

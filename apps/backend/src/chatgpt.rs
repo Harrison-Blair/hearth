@@ -4,7 +4,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -106,7 +106,7 @@ pub enum ChatGptError {
     /// Only a new sign-in helps.
     #[error("{0}")]
     SignInEnded(String),
-    /// OpenAI does not allow this. A new sign-in or another try does not help.
+    /// OpenAI does not allow this. Another try does not help.
     #[error("{0}")]
     Refused(String),
     /// Another try can help.
@@ -232,6 +232,10 @@ impl ChatGpt {
             redirect_uri: format!("http://{address}{CALLBACK_PATH}"),
         };
         show(&self.link(&saved, &attempt));
+        // Another sign-in cannot use the port until this one has saved its result.
+        let listener = listener.into_std().map_err(|error| error.to_string())?;
+        let _port = listener.try_clone().map_err(|error| error.to_string())?;
+        let listener = TcpListener::from_std(listener).map_err(|error| error.to_string())?;
         let callback = receive(listener, attempt.state).await?;
         if let Some(error) = callback.error {
             return Err(match error.as_str() {
@@ -323,6 +327,11 @@ impl ChatGpt {
     pub async fn renew(&self, old: String) -> Result<String, ChatGptError> {
         let result = {
             let mut last = self.0.last.lock().expect("no code panics with this lock");
+            let (_, tokens) = self.0.file.tokens()?;
+            if tokens.access_token != old {
+                // It is already replaced. Another renewal can run for the new one.
+                return Ok(tokens.access_token);
+            }
             match &*last {
                 Some(last) if last.old == old && !last.task.is_finished() => last.result.clone(),
                 _ => {
@@ -453,8 +462,7 @@ impl ChatGpt {
         let failed = |error: reqwest::Error| ChatGptError::Unavailable(causes(&error));
         let response = request.send().await.map_err(failed)?;
         if !response.status().is_success() {
-            // Only a known code ends the sign-in. Another 401 can be a short failure.
-            let error = ChatGptError::read(response, TOKEN_LIMIT, ChatGptError::Unavailable).await;
+            let error = ChatGptError::read(response, TOKEN_LIMIT, true).await;
             let secrets = ["refresh_token", "code", "code_verifier"];
             let secrets = form.iter().filter(|(name, _)| secrets.contains(name));
             let secrets = secrets.map(|(_, value)| (*value).to_owned()).collect();
@@ -543,30 +551,26 @@ impl TokenResponse {
 }
 
 impl ChatGptError {
-    /// Reads an answer that is a failure. `unauthorized` is for a 401 without a known code.
-    /// The text can still contain a token of the request.
-    pub(crate) async fn read(
-        response: Response,
-        limit: Duration,
-        unauthorized: fn(String) -> Self,
-    ) -> Self {
+    /// Reads an answer that is a failure. `about_token` is for a request to the token
+    /// address. The text can still contain a token of the request.
+    pub(crate) async fn read(response: Response, limit: Duration, about_token: bool) -> Self {
         let status = response.status().as_u16();
         let request_id = request_id(&response);
         // Some failures have no JSON. Then the status must do.
         let body = timeout(limit, response.json()).await;
         let body: Value = body.ok().and_then(Result::ok).unwrap_or_default();
         let text = format!("Error code: {status}");
-        Self::new(status, text, &body, request_id.as_deref(), unauthorized)
+        Self::new(status, text, &body, request_id.as_deref(), about_token)
     }
 
     /// Reads a failure inside a reply, which has no status of its own. The text can still
     /// contain a token of the request.
     pub(crate) fn inside_reply(error: &Value, request_id: Option<&str>) -> Self {
         let status = match error_code(error) {
-            Some("subscription_sharing_unsupported_capability") => 400,
-            Some("subscription_sharing_invalid_user") => 401,
             Some(
-                "subscription_sharing_user_not_eligible"
+                "subscription_sharing_unsupported_capability"
+                | "subscription_sharing_invalid_user"
+                | "subscription_sharing_user_not_eligible"
                 | "subscription_sharing_route_not_supported"
                 | "chatpass_v2_scope_not_authorized"
                 | "chatpass_v2_invalid_authorization_context",
@@ -574,7 +578,7 @@ impl ChatGptError {
             _ => 500,
         };
         let text = "error during the reply".to_owned();
-        Self::new(status, text, error, request_id, Self::SignInEnded)
+        Self::new(status, text, error, request_id, false)
     }
 
     /// The error without these secrets.
@@ -592,7 +596,7 @@ impl ChatGptError {
         mut text: String,
         body: &Value,
         request_id: Option<&str>,
-        unauthorized: fn(String) -> Self,
+        about_token: bool,
     ) -> Self {
         let code = error_code(body);
         let param = body["error"]["param"].as_str();
@@ -606,8 +610,11 @@ impl ChatGptError {
         match (code, status) {
             (Some("subscription_sharing_usage_limit_exceeded"), _) => Self::AllowanceUsedUp(text),
             (Some("invalid_client"), _) => Self::Refused(text),
-            (Some(code), _) if ENDED_CODES.contains(&code) => Self::SignInEnded(text),
-            (_, 401) => unauthorized(text),
+            (Some(code), _) if about_token && ENDED_CODES.contains(&code) => {
+                Self::SignInEnded(text)
+            }
+            // Without one of these codes, this can be a short failure.
+            (_, 401) if about_token => Self::Unavailable(text),
             (_, 408 | 409 | 429) => Self::Unavailable(text),
             (_, 400..500) => Self::Refused(text),
             _ => Self::Unavailable(text),
@@ -642,11 +649,20 @@ impl SignInFile {
     /// `None` if there was never a sign-in.
     fn read(&self) -> Result<Option<SignIn>, String> {
         let path = self.path.display();
-        let json = match fs::read(&self.path) {
-            Ok(json) => json,
+        let read = || {
+            let mode = fs::metadata(&self.path)?.permissions().mode();
+            Ok::<_, std::io::Error>((mode, fs::read(&self.path)?))
+        };
+        let (mode, json) = match read() {
+            Ok(content) => content,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(format!("cannot read {path}: {error}")),
         };
+        if mode & 0o077 != 0 {
+            return Err(format!(
+                "{path} is open to other users; run 'chmod 600 {path}'"
+            ));
+        }
         // The message of the library can quote a token, so give only the place.
         serde_json::from_slice(&json).map(Some).map_err(|error| {
             let (line, column) = (error.line(), error.column());

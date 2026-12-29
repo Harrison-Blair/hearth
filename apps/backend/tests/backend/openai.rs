@@ -59,6 +59,8 @@ pub struct Answers {
     pub refusal: Option<(u16, Value)>,
     /// The time that a renewal takes.
     pub renewal_time: Duration,
+    /// The time that the keys take, which only a sign-in needs.
+    pub keys_time: Duration,
     /// Answers the questions.
     pub reply: Box<dyn Fn(&Request) -> Response + Send>,
 }
@@ -96,6 +98,7 @@ impl OpenAi {
                 algorithm: Algorithm::RS256,
                 refusal: None,
                 renewal_time: Duration::ZERO,
+                keys_time: Duration::ZERO,
                 reply: Box::new(|_| replying(&["ok"])),
             }),
             records: Mutex::default(),
@@ -198,7 +201,9 @@ impl OpenAi {
     }
 }
 
-async fn keys() -> Json<JwkSet> {
+async fn keys(State(openai): State<OpenAi>) -> Json<JwkSet> {
+    let time = openai.answers().keys_time;
+    sleep(time).await;
     let mut key = Jwk::from_encoding_key(&KEY, Algorithm::RS256).unwrap();
     key.common.key_id = Some("key-1".into());
     Json(JwkSet { keys: vec![key] })

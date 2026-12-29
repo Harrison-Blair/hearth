@@ -196,7 +196,7 @@ async fn each_failure_of_openai_has_its_message() {
         ),
         (403, "subscription_sharing_route_not_supported", refused, 1),
         // Once more with a new token.
-        (401, "subscription_sharing_invalid_user", "sign_in_ended", 2),
+        (401, "subscription_sharing_invalid_user", refused, 2),
         (403, "chatpass_v2_scope_not_authorized", refused, 1),
         (403, "chatpass_v2_invalid_authorization_context", refused, 1),
         (
@@ -242,7 +242,8 @@ async fn a_failure_without_a_code_counts_by_its_status() {
     let detail = json!({"detail": "not in this region"});
     for (status, expected, requests) in [
         (400, "chatgpt_refused", 1),
-        (401, "sign_in_ended", 2),
+        // Once more with a new token.
+        (401, "chatgpt_refused", 2),
         (403, "chatgpt_refused", 1),
         // Only a busy server, not a used-up allowance.
         (429, "llm_unavailable", 3),
@@ -266,7 +267,10 @@ async fn four_failures_have_four_messages_that_say_what_to_do() {
     let hearth = start(&computer).await;
     let mut client = hearth.sign_in("desk").await;
     let mut messages = Vec::new();
-    for (status, error) in [(429, LIMIT), (401, ""), (403, ""), (503, "")] {
+    // Only the last question needs a new token.
+    let revoked = json!({"error": "invalid_grant"});
+    computer.openai.answers().refusal = Some((400, revoked));
+    for (status, error) in [(429, LIMIT), (403, ""), (503, ""), (401, "")] {
         let body = json!({"error": {"code": error}});
         answer(&computer, move |_| failure(status, body.clone()));
         messages.push(client.ask("t", "hi").await.unwrap_err());
@@ -274,9 +278,70 @@ async fn four_failures_have_four_messages_that_say_what_to_do() {
     let limit = "The ChatGPT allowance for hearth is used up.\n\
                  See https://chatgpt.com/settings/usage";
     assert_eq!(messages[0], ("allowance_used_up".into(), limit.into()));
-    assert!(messages[1].1.contains("Run 'hearth-backend sign-in'"));
-    assert!(messages[2].1.contains("A new sign-in does not help"));
-    assert_eq!(messages[3], unavailable());
+    assert_eq!(messages[1].0, "chatgpt_refused");
+    assert!(messages[1].1.contains("choose another provider"));
+    assert!(!messages[1].1.contains("sign-in"), "{}", messages[1].1);
+    assert_eq!(messages[2], unavailable());
+    assert_eq!(messages[3].0, "sign_in_ended");
+    assert!(messages[3].1.contains("Run 'hearth-backend sign-in'"));
+}
+
+/// Only the token address can end the sign-in.
+#[tokio::test]
+async fn a_refused_question_does_not_end_the_sign_in() {
+    let computer = Computer::signed_in().await;
+    let hearth = start(&computer).await;
+    let mut client = hearth.sign_in("desk").await;
+    let body = json!({"error": {"code": "token_expired"}});
+    answer(&computer, move |_| failure(401, body.clone()));
+    assert_eq!(code(&mut client).await, "chatgpt_refused");
+    assert_eq!(computer.openai.renewals().len(), 1);
+    assert_eq!(computer.openai.questions().len(), 2);
+    answer(&computer, |_| replying(&["back"]));
+    assert_eq!(client.ask("t", "hi").await.unwrap(), "back");
+}
+
+/// A busy server that asks for a wait of half a second.
+fn busy() -> Response {
+    let mut response = failure(503, json!({}));
+    let wait = "500".parse().unwrap();
+    response.headers_mut().insert("retry-after-ms", wait);
+    response
+}
+
+#[tokio::test]
+async fn a_question_is_not_sent_again_after_the_end_of_the_sign_in() {
+    let computer = Computer::signed_in().await;
+    answer(&computer, |request| match request.number {
+        1 => busy(),
+        _ => failure(401, json!({})),
+    });
+    let hearth = start(&computer).await;
+    let mut waiting = hearth.sign_in("desk").await;
+    let mut other = hearth.sign_in("kitchen").await;
+    waiting.say("t", "hi").await;
+    until(|| computer.openai.questions().len() == 1).await;
+    let revoked = json!({"error": "invalid_grant"});
+    computer.openai.answers().refusal = Some((400, revoked));
+    assert_eq!(code(&mut other).await, "sign_in_ended");
+    assert_eq!(waiting.outcome("t").await.unwrap_err().0, "sign_in_ended");
+    assert_eq!(computer.openai.questions().len(), 2);
+}
+
+#[tokio::test]
+async fn a_question_is_sent_again_with_the_token_of_a_new_sign_in() {
+    let computer = Computer::signed_in().await;
+    answer(&computer, |request| match token(request) {
+        "Bearer access-1" => busy(),
+        _ => replying(&["ok"]),
+    });
+    let hearth = start(&computer).await;
+    let mut client = hearth.sign_in("desk").await;
+    client.say("t", "hi").await;
+    until(|| computer.openai.questions().len() == 1).await;
+    computer.sign_in().await.unwrap();
+    assert_eq!(client.outcome("t").await.unwrap(), "ok");
+    assert_eq!(computer.openai.questions().len(), 2);
 }
 
 #[tokio::test]

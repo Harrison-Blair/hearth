@@ -16,7 +16,6 @@ use crate::config::{BackendConfig, ProviderConfig};
 use crate::redaction::Redactor;
 
 const ALLOWANCE_USED_UP: &str = "allowance_used_up";
-const SIGN_IN_ENDED: &str = "sign_in_ended";
 
 const MAX_RETRIES: u32 = 2;
 /// The wait before the first retry. It doubles for the next one.
@@ -80,15 +79,15 @@ impl From<ChatGptError> for LlmError {
                  See https://chatgpt.com/settings/usage",
             ),
             ChatGptError::SignInEnded(_) => (
-                SIGN_IN_ENDED,
+                "sign_in_ended",
                 "ChatGPT needs a new sign-in. Run 'hearth-backend sign-in' on the computer \
                  of the server, then ask again.",
             ),
             ChatGptError::Refused(_) => (
                 "chatgpt_refused",
-                "OpenAI does not allow this ChatGPT account, region or model. A new sign-in \
-                 does not help. The event log of the server has the reason. To go on, choose \
-                 another provider in the settings of the server.",
+                "OpenAI does not allow this ChatGPT account, region or model. The event log of \
+                 the server has the reason. To go on, choose another provider in the settings \
+                 of the server.",
             ),
             ChatGptError::Unavailable(_) => return detail.into(),
         };
@@ -187,7 +186,7 @@ impl LlmClient {
             .map_ok(|reply| {
                 stream::try_unfold(reply, |mut reply| async {
                     let piece = reply.next_piece().await;
-                    let piece = piece.map_err(|error| error.redacted(&reply.tokens))?;
+                    let piece = piece.map_err(|error| error.redacted(&reply.keys))?;
                     Ok(piece.map(|piece| (piece, reply)))
                 })
             })
@@ -196,38 +195,31 @@ impl LlmClient {
     }
 
     async fn open(&self, messages: Vec<ChatMessage>) -> Result<Reply, LlmError> {
-        let mut tokens = Vec::new();
-        let response = self.request(messages, &mut tokens).await;
-        let tokens = Redactor::new(tokens);
+        let mut keys = Vec::new();
+        let response = self.request(messages, &mut keys).await;
+        let keys = Redactor::new(keys);
         match response {
             Ok(response) => {
                 let is_chatgpt = matches!(self.api, Api::ChatGpt { .. });
-                Ok(Reply::new(response, self.timeout, is_chatgpt, tokens))
+                Ok(Reply::new(response, self.timeout, is_chatgpt, keys))
             }
-            Err(error) => Err(error.redacted(&tokens)),
+            Err(error) => Err(error.redacted(&keys)),
         }
     }
 
     /// Sends the request until a reply starts. A started reply is never asked for
-    /// again, because that could cost twice. `tokens` gets the ChatGPT tokens that
-    /// this uses.
+    /// again, because that could cost twice. `keys` gets each key or token that this uses.
     async fn request(
         &self,
         messages: Vec<ChatMessage>,
-        tokens: &mut Vec<String>,
+        keys: &mut Vec<String>,
     ) -> Result<Response, LlmError> {
         let body = self.body(messages);
-        let mut key = match &self.api {
-            Api::Compatible { key } => key.clone(),
-            Api::ChatGpt { chatgpt, .. } => {
-                let token = chatgpt.access_token().await?;
-                tokens.push(token.clone());
-                Some(token)
-            }
-        };
+        let mut key = self.key().await?;
         let mut renewed = false;
         let mut retries = 0;
         loop {
+            keys.extend(key.clone());
             let result = self.send(&body, key.as_deref()).await;
             let backoff = FIRST_BACKOFF * 2_u32.pow(retries);
             let backoff = backoff.mul_f64(1.0 - 0.25 * rand::random::<f64>());
@@ -246,30 +238,39 @@ impl LlmClient {
                 retries += 1;
                 continue;
             }
+            let unauthorized = matches!(&result, Ok(response) if response.status() == 401);
+            if let Api::ChatGpt { chatgpt, .. } = &self.api
+                && unauthorized
+                && !renewed
+                && let Some(old) = key
+            {
+                key = Some(chatgpt.renew(old).await?);
+                renewed = true;
+                continue;
+            }
             let error = match result {
                 Ok(response) => self.status_error(response).await,
                 Err(detail) => detail.into(),
             };
-            if let Api::ChatGpt { chatgpt, .. } = &self.api
-                && error.code == SIGN_IN_ENDED
-                && !renewed
-                && let Some(old) = key
-            {
-                let token = chatgpt.renew(old).await?;
-                tokens.push(token.clone());
-                key = Some(token);
-                renewed = true;
-                continue;
-            }
             match wait {
                 // OpenAI reports a used-up allowance like a server that is only busy.
                 Some(wait) if error.code != ALLOWANCE_USED_UP => {
                     sleep(wait).await;
                     retries += 1;
+                    // During the wait, the sign-in can end or get a new token.
+                    key = self.key().await?;
                 }
                 _ => return Err(error),
             }
         }
+    }
+
+    /// The key or token for the next request.
+    async fn key(&self) -> Result<Option<String>, LlmError> {
+        Ok(match &self.api {
+            Api::Compatible { key } => key.clone(),
+            Api::ChatGpt { chatgpt, .. } => Some(chatgpt.access_token().await?),
+        })
     }
 
     fn body(&self, messages: Vec<ChatMessage>) -> Value {
@@ -301,7 +302,7 @@ impl LlmClient {
 
     async fn status_error(&self, response: Response) -> LlmError {
         if let Api::ChatGpt { .. } = self.api {
-            let error = ChatGptError::read(response, self.timeout, ChatGptError::SignInEnded);
+            let error = ChatGptError::read(response, self.timeout, false);
             return error.await.into();
         }
         let error = format!("Error code: {}", response.status().as_u16());
@@ -347,8 +348,8 @@ struct Reply {
     timeout: Duration,
     /// Whether the events are those of Responses and not of Chat Completions.
     is_chatgpt: bool,
-    /// Removes the ChatGPT tokens of the request from an error.
-    tokens: Redactor,
+    /// Removes the keys and tokens of the request from an error.
+    keys: Redactor,
     /// Received bytes that are not yet a full line.
     buffer: Vec<u8>,
     /// The `data` lines of the event that is not yet complete.
@@ -375,12 +376,12 @@ struct Delta {
 }
 
 impl Reply {
-    fn new(response: Response, timeout: Duration, is_chatgpt: bool, tokens: Redactor) -> Self {
+    fn new(response: Response, timeout: Duration, is_chatgpt: bool, keys: Redactor) -> Self {
         Self {
             response,
             timeout,
             is_chatgpt,
-            tokens,
+            keys,
             buffer: Vec::new(),
             data: Vec::new(),
             finished: false,
