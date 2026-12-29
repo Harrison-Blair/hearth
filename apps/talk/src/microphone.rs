@@ -26,6 +26,7 @@ impl Microphone {
     pub fn find() -> Result<Self, MicrophoneError> {
         let device = cpal::default_host()
             .default_input_device()
+            .filter(|device| !is_monitor(device))
             .ok_or(cpal::Error::new(ErrorKind::DeviceNotAvailable))?;
         let supported = device.default_input_config()?;
         let mut config = supported.config();
@@ -78,6 +79,12 @@ impl Microphone {
             config: self.config,
         })
     }
+}
+
+/// Without a microphone, the default of PulseAudio can be the monitor of an output: the
+/// sound that the computer plays. PulseAudio and PipeWire end its name like this.
+fn is_monitor(device: &Device) -> bool {
+    device.id().is_ok_and(|id| id.id().ends_with(".monitor"))
 }
 
 /// A recording in progress. A drop ends it too.
