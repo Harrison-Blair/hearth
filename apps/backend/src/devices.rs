@@ -49,6 +49,11 @@ impl DeviceStore {
         self.save(&devices)
     }
 
+    /// Whether a device with this name is registered.
+    pub fn contains(&self, device_id: &str) -> Result<bool, DeviceError> {
+        Ok(self.load()?.contains_key(device_id))
+    }
+
     /// Whether the token belongs to the device.
     pub fn verify(&self, device_id: &str, token: &str) -> Result<bool, DeviceError> {
         let devices = self.load()?;

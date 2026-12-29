@@ -159,19 +159,45 @@ async fn a_line_in_dotenv_without_a_value_gives_a_warning() {
     );
 }
 
+/// The error of a server that cannot listen on this host and port.
+async fn listen_error(host: &str, port: u16) -> String {
+    let yaml = settings("http://localhost/v1", Path::new("."), "")
+        .replace("host: 127.0.0.1", &format!("host: {host}"))
+        .replace("port: 0", &format!("port: {port}"))
+        .replace(", api_key_env: STUB_KEY", "");
+    let output = run(folder(&yaml).path(), &["serve"]).await;
+    assert_eq!(output.status.code(), Some(1));
+    errors(&output).to_owned()
+}
+
 #[tokio::test]
 async fn a_port_in_use_is_an_error() {
     let used = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = used.local_addr().unwrap().to_string();
-    let yaml = settings("http://localhost/v1", Path::new("."), "");
-    let yaml = yaml.replace(
-        "port: 0",
-        &format!("port: {}", used.local_addr().unwrap().port()),
-    );
-    let folder = folder(&yaml.replace(", api_key_env: STUB_KEY", ""));
-    let output = run(folder.path(), &["serve"]).await;
-    assert_eq!(output.status.code(), Some(1));
-    assert!(errors(&output).contains(&address), "{}", errors(&output));
+    let address = used.local_addr().unwrap();
+    for host in ["127.0.0.1", "localhost"] {
+        let text = listen_error(host, address.port()).await;
+        let start = format!("hearth-backend: cannot listen on {address}: ");
+        assert!(text.starts_with(&start), "{text}");
+        assert!(!text.contains("localhost"), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn an_address_of_another_computer_is_an_error() {
+    // This address is only for documentation, so no computer has it.
+    let text = listen_error("192.0.2.1", 0).await;
+    let start = "hearth-backend: cannot listen on 192.0.2.1:0: ";
+    assert!(text.starts_with(start), "{text}");
+}
+
+#[tokio::test]
+async fn a_key_in_the_place_of_the_host_is_not_shown() {
+    // Too long for a host name, so the computer asks no name server for it.
+    let key = format!("sk-proj-{}", "FakeKey9".repeat(16));
+    let text = listen_error(&key, 0).await;
+    let start = "hearth-backend: cannot listen on the address in server.host: ";
+    assert!(text.starts_with(start), "{text}");
+    assert!(!text.contains("FakeKey9"), "{text}");
 }
 
 #[tokio::test]
