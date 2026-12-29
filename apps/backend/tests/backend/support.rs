@@ -14,6 +14,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use futures_util::{SinkExt, Stream, StreamExt, stream};
+use hearth_backend::chatgpt::{Addresses, ChatGpt};
 use hearth_backend::config::{self, BackendConfig};
 use hearth_backend::devices::DeviceStore;
 use hearth_backend::llm::LlmClient;
@@ -165,6 +166,22 @@ pub fn load(yaml: &str, folder: &Path) -> (BackendConfig, Environment) {
     (config::load(&path, &environment).unwrap(), environment)
 }
 
+/// Waits until this is true.
+pub async fn until(condition: impl Fn() -> bool) {
+    let there = async {
+        while !condition() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let result = timeout(Duration::from_secs(10), there).await;
+    result.expect("the condition becomes true");
+}
+
+/// ChatGPT for a test that uses another provider.
+pub fn no_chatgpt() -> ChatGpt {
+    ChatGpt::new("absent/chatgpt.json", Addresses::openai()).unwrap()
+}
+
 /// A server in this process.
 pub struct Hearth {
     pub folder: TempDir,
@@ -179,8 +196,12 @@ impl Hearth {
     pub async fn with_settings(model: &Model, extra: &str) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let yaml = settings(&model.url, folder.path(), extra);
-        let (config, environment) = load(&yaml, folder.path());
-        let llm = LlmClient::new(&config, "fast", &environment).unwrap();
+        Self::run(folder, &yaml, no_chatgpt()).await
+    }
+
+    pub async fn run(folder: TempDir, yaml: &str, chatgpt: ChatGpt) -> Self {
+        let (config, environment) = load(yaml, folder.path());
+        let llm = LlmClient::new(&config, "fast", &environment, chatgpt).unwrap();
         let devices = DeviceStore::new(folder.path().join("devices.yaml"));
         let server = Server::start(&config, devices, llm).await.unwrap();
         Self { folder, server }

@@ -4,15 +4,19 @@ server:  # WebSocket listener
   host: 0.0.0.0  # interface to bind
   port: 8765  # TCP port; 0 asks the OS for a free port
 providers:  # provider names must match [a-z0-9]+([_-][a-z0-9]+)*; env overrides use the same name
-  local:  # local Ollama server
+  chatgpt:  # ChatGPT plan of the user; run "hearth-backend sign-in" once
+    type: chatgpt  # OpenAI gets the text of each request; no base_url and no api_key_env
+  local:  # local Ollama server; used only if a role names it
     base_url: http://localhost:11434/v1  # API root
   openrouter:  # remote provider; not used by the walking skeleton
     base_url: https://openrouter.ai/api/v1  # API root
     api_key_env: OPENROUTER_API_KEY  # env var or .env key that holds the API key
 roles:  # role names must match [a-z0-9]+([_-][a-z0-9]+)*
   fast:  # role used for every turn in the skeleton
-    provider: local  # key from providers
-    model: gemma4:e2b  # model name sent to the provider
+    # To answer on this computer again: provider: local, model: gemma4:e2b, no reasoning_effort
+    provider: chatgpt  # key from providers
+    model: gpt-6.2-sol  # model name sent to the provider
+    reasoning_effort: low  # how long the model thinks first; only for type chatgpt
   slow:  # configured but not called by the skeleton
     provider: openrouter  # key from providers
     model: google/gemini-2.5-flash  # model name sent to the provider

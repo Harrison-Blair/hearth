@@ -12,7 +12,8 @@ use serde_json::json;
 use tokio::time::timeout;
 
 use crate::support::{
-    Hearth, KEY, Model, failure, finish, load, piece, reply, settings, slowly, started, unavailable,
+    Hearth, KEY, Model, failure, finish, load, no_chatgpt, piece, reply, settings, slowly, started,
+    unavailable,
 };
 
 /// Asks the model without a server, with a limit of 1 s.
@@ -20,7 +21,7 @@ async fn ask(url: &str) -> Result<String, LlmError> {
     let folder = tempfile::tempdir().unwrap();
     let yaml = settings(url, folder.path(), "llm: {timeout_s: 1}\n");
     let (config, environment) = load(&yaml, folder.path());
-    let client = LlmClient::new(&config, "fast", &environment).unwrap();
+    let client = LlmClient::new(&config, "fast", &environment, no_chatgpt()).unwrap();
     ask_client(&client).await
 }
 
@@ -94,7 +95,7 @@ async fn spaces_around_the_api_key_do_not_count() {
     let (config, _) = load(&settings(&model.url, folder.path(), ""), folder.path());
     let variables = [("STUB_KEY", format!(" {KEY}\t "))];
     let environment = Environment::with_variables(variables, &folder.path().join(".env")).unwrap();
-    let client = LlmClient::new(&config, "fast", &environment).unwrap();
+    let client = LlmClient::new(&config, "fast", &environment, no_chatgpt()).unwrap();
     let error = ask_client(&client).await.unwrap_err();
     assert_eq!(
         error.detail,

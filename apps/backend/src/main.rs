@@ -65,7 +65,8 @@ async fn run(command: Command) -> Result<(), Box<dyn Error>> {
 async fn serve(devices: DeviceStore) -> Result<(), Box<dyn Error>> {
     let environment = Environment::read(Path::new(".env"))?;
     let config = config::load(Path::new(CONFIG_PATH), &environment)?;
-    let llm = LlmClient::new(&config, "fast", &environment)?;
+    let chatgpt = ChatGpt::new(CHATGPT_PATH, Addresses::openai())?;
+    let llm = LlmClient::new(&config, "fast", &environment, chatgpt.clone())?;
     let mut interrupts = signal(SignalKind::interrupt())?;
     let server = Server::start(&config, devices, llm).await?;
     println!(
@@ -75,6 +76,7 @@ async fn serve(devices: DeviceStore) -> Result<(), Box<dyn Error>> {
     );
     interrupts.recv().await;
     server.stop().await;
+    chatgpt.finish_renewals().await;
     Ok(())
 }
 

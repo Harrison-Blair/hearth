@@ -10,5 +10,6 @@ mod devices;
 mod events;
 mod history;
 mod model;
+mod plan;
 mod program;
 mod turns;

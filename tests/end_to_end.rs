@@ -11,6 +11,7 @@ use axum::http::header;
 use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::{Json, Router};
+use hearth_backend::chatgpt::{Addresses, ChatGpt};
 use hearth_backend::config;
 use hearth_backend::devices::DeviceStore;
 use hearth_backend::llm::LlmClient;
@@ -69,7 +70,8 @@ async fn the_chat_client_gets_the_reply_from_the_server() {
     let config = config::load(&settings, &environment).unwrap();
     let devices = DeviceStore::new(folder.path().join("devices.yaml"));
     let token = devices.add("desk").unwrap();
-    let llm = LlmClient::new(&config, "fast", &environment).unwrap();
+    let chatgpt = ChatGpt::new(folder.path().join("chatgpt.json"), Addresses::openai()).unwrap();
+    let llm = LlmClient::new(&config, "fast", &environment, chatgpt).unwrap();
     let server = Server::start(&config, devices, llm).await.unwrap();
 
     let url = format!("ws://{}", server.address());
@@ -136,7 +138,7 @@ async fn read_until(output: &mut (impl AsyncReadExt + Unpin), end: &str) -> Stri
     text
 }
 
-/// The steps of "Run locally" in AGENTS.md.
+/// The steps of "Run locally" in AGENTS.md, with the local provider instead of a sign-in.
 #[tokio::test]
 async fn the_programs_work_together() {
     let programs = build_programs().await;
@@ -160,6 +162,9 @@ async fn the_programs_work_together() {
         ("0.0.0.0", "127.0.0.1"),
         ("port: 8765", "port: 0"),
         ("http://localhost:11434/v1", &model_url),
+        ("    provider: chatgpt", "    provider: local"),
+        ("gpt-6.2-sol", "gemma4:e2b"),
+        ("    reasoning_effort: low", "    "),
     ];
     copy_example("backend", folder, &changes);
     let added = command("hearth-backend")

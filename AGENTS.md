@@ -1,8 +1,9 @@
 # hearth
 
 An Alexa-like personal assistant. The walking skeleton is a console chat client
-that sends text over WebSocket to a backend. The backend streams the text to one
-LLM through an OpenAI-compatible API and streams the reply back.
+that sends text over WebSocket to a backend. The backend sends the text to one LLM,
+through the ChatGPT plan of USER or an OpenAI-compatible API, and streams the
+reply back.
 
 ## Layout
 
@@ -60,6 +61,7 @@ ssh -L 8766:127.0.0.1:8766 nest
 cp config/backend.example.yaml config/backend.yaml
 cargo run -q --release --bin hearth-backend add-device desk
 cp config/chat.example.yaml config/chat.yaml   # put the printed token in token:
+cargo run -q --release --bin hearth-backend sign-in   # once; opens the browser
 cargo run -q --release --bin hearth-backend serve
 cargo run -q --release --bin hearth-chat        # in another terminal
 ```
@@ -67,5 +69,8 @@ cargo run -q --release --bin hearth-chat        # in another terminal
 The first command after a change builds the program and prints nothing until it is
 ready.
 
-Point `roles.fast` at a local Ollama model (`gemma4:e2b` by default) or another
-OpenAI-compatible provider. `slow` is configured but unused by the skeleton.
+The example answers with `gpt-6.2-sol` on the ChatGPT plan of USER. `serve` stops
+without the sign-in. To use a local Ollama model or another OpenAI-compatible
+provider instead, change `roles.fast` as the example explains; then no sign-in is
+necessary. hearth never switches by itself. `slow` is configured but unused by
+the skeleton.

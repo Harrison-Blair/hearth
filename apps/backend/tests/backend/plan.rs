@@ -1,0 +1,362 @@
+//! Replies through the ChatGPT plan.
+
+use std::time::Duration;
+
+use axum::Json;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use futures_util::{StreamExt, stream};
+use hearth_protocol::ServerMessage;
+use serde_json::{Value, json};
+use tokio::time::sleep;
+
+use crate::openai::{Computer, completed, delta, event, replying};
+use crate::support::{Client, Hearth, Request, started, streamed, unavailable, until};
+
+const LIMIT: &str = "subscription_sharing_usage_limit_exceeded";
+
+/// A signed-in server on the plan.
+async fn start(computer: &Computer) -> Hearth {
+    start_with(computer, ", reasoning_effort: low").await
+}
+
+async fn start_with(computer: &Computer, role: &str) -> Hearth {
+    let folder = tempfile::tempdir().unwrap();
+    let events = folder.path().join("events");
+    let yaml = format!(
+        "server: {{host: 127.0.0.1, port: 0}}\n\
+         providers: {{chatgpt: {{type: chatgpt}}}}\n\
+         roles: {{fast: {{provider: chatgpt, model: gpt-6.2-sol{role}}}}}\n\
+         events: {{dir: '{}'}}\n\
+         llm: {{timeout_s: 5}}\n",
+        events.display()
+    );
+    Hearth::run(folder, &yaml, computer.chatgpt()).await
+}
+
+fn answer(computer: &Computer, reply: impl Fn(&Request) -> Response + Send + 'static) {
+    computer.openai.answers().reply = Box::new(reply);
+}
+
+/// A failure before the reply, which asks for a short wait.
+fn failure(status: u16, body: Value) -> Response {
+    let headers = [("x-request-id", "req_1"), ("retry-after-ms", "1")];
+    (StatusCode::from_u16(status).unwrap(), headers, Json(body)).into_response()
+}
+
+fn token(request: &Request) -> &str {
+    request.headers["authorization"].to_str().unwrap()
+}
+
+/// The code of the error that the chat gets.
+async fn code(client: &mut Client) -> String {
+    client.ask("t", "hi").await.unwrap_err().0
+}
+
+#[tokio::test]
+async fn a_question_gets_a_reply_in_pieces() {
+    let computer = Computer::signed_in().await;
+    answer(&computer, |request| {
+        assert_eq!(token(request), "Bearer access-1");
+        replying(&["Boil ", "them."])
+    });
+    let hearth = start(&computer).await;
+    let mut client = hearth.sign_in("desk").await;
+    client.say("t1", "eggs?").await;
+    for text in ["Boil ", "them."] {
+        let (turn_id, text) = ("t1".into(), text.into());
+        assert_eq!(
+            client.receive().await,
+            ServerMessage::ReplyDelta { turn_id, text }
+        );
+    }
+    let turn_id = "t1".into();
+    assert_eq!(client.receive().await, ServerMessage::ReplyDone { turn_id });
+    client.ask("t2", "how long?").await.unwrap();
+
+    let questions = computer.openai.questions();
+    assert_eq!(
+        questions[0],
+        json!({
+            "model": "gpt-6.2-sol",
+            "input": [{"role": "user", "content": "[desk] eggs?"}],
+            "store": false,
+            "stream": true,
+            "reasoning": {"effort": "low"},
+        })
+    );
+    assert_eq!(
+        questions[1]["input"],
+        json!([
+            {"role": "user", "content": "[desk] eggs?"},
+            {"role": "assistant", "content": "Boil them."},
+            {"role": "user", "content": "[desk] how long?"},
+        ])
+    );
+}
+
+#[tokio::test]
+async fn the_model_chooses_the_effort_if_the_settings_do_not() {
+    let computer = Computer::signed_in().await;
+    let hearth = start_with(&computer, "").await;
+    hearth.sign_in("desk").await.ask("t", "hi").await.unwrap();
+    assert!(computer.openai.questions()[0].get("reasoning").is_none());
+}
+
+#[tokio::test]
+async fn a_piece_is_sent_at_once_and_the_reply_ends_with_its_last_event() {
+    let computer = Computer::signed_in().await;
+    answer(&computer, |_| {
+        let first = stream::iter([delta("first"), completed()]);
+        // OpenAI can keep the connection open.
+        streamed(first.chain(stream::once(async {
+            sleep(Duration::from_secs(60)).await;
+            String::new()
+        })))
+    });
+    let hearth = start(&computer).await;
+    let reply = hearth.sign_in("desk").await.ask("t", "hi").await;
+    assert_eq!(reply.unwrap(), "first");
+}
+
+#[tokio::test]
+async fn a_reply_without_its_last_event_is_an_error_and_not_in_the_memory() {
+    let limit = json!({"type": "response.failed", "response": {"error": {"code": LIMIT}}});
+    let details = json!({"incomplete_details": {"reason": "content_filter"}});
+    let incomplete = json!({"type": "response.incomplete", "response": details});
+    for (end, expected) in [
+        (String::new(), "llm_unavailable"),
+        (event(&limit), "allowance_used_up"),
+        (event(&incomplete), "llm_unavailable"),
+    ] {
+        let computer = Computer::signed_in().await;
+        answer(&computer, move |request| match request.number {
+            1 => started(vec![delta("partial"), end.clone()]),
+            _ => replying(&["ok"]),
+        });
+        let hearth = start(&computer).await;
+        let mut client = hearth.sign_in("desk").await;
+        assert_eq!(code(&mut client).await, expected);
+        // A reply that has started is not asked for again.
+        assert_eq!(computer.openai.questions().len(), 1);
+        client.ask("next", "second").await.unwrap();
+        let input = &computer.openai.questions()[1]["input"];
+        assert_eq!(
+            *input,
+            json!([{"role": "user", "content": "[desk] second"}])
+        );
+        assert_eq!(hearth.log().of("reply").len(), 1);
+    }
+}
+
+/// Each code in the documentation of OpenAI, with its status there.
+#[tokio::test]
+async fn each_failure_of_openai_has_its_message() {
+    let refused = "chatgpt_refused";
+    let cases = [
+        (403, "subscription_sharing_user_not_eligible", refused, 1),
+        (429, LIMIT, "allowance_used_up", 1),
+        (
+            503,
+            "subscription_sharing_usage_unavailable",
+            "llm_unavailable",
+            3,
+        ),
+        (
+            400,
+            "subscription_sharing_unsupported_capability",
+            refused,
+            1,
+        ),
+        (403, "subscription_sharing_route_not_supported", refused, 1),
+        // Once more with a new token.
+        (401, "subscription_sharing_invalid_user", "sign_in_ended", 2),
+        (403, "chatpass_v2_scope_not_authorized", refused, 1),
+        (403, "chatpass_v2_invalid_authorization_context", refused, 1),
+        (
+            503,
+            "subscription_sharing_user_unavailable",
+            "llm_unavailable",
+            3,
+        ),
+    ];
+    for (status, error, expected, requests) in cases {
+        let body = json!({"error": {"code": error, "param": "model", "message": "secret"}});
+        let computer = Computer::signed_in().await;
+        let hearth = start(&computer).await;
+        let mut client = hearth.sign_in("desk").await;
+
+        let before = body.clone();
+        answer(&computer, move |_| failure(status, before.clone()));
+        assert_eq!(code(&mut client).await, expected, "{error}");
+        assert_eq!(computer.openai.questions().len(), requests, "{error}");
+
+        let failed = json!({"type": "response.failed", "response": body});
+        let error_event = json!({"type": "error", "code": error, "message": "secret"});
+        for inside in [failed, error_event] {
+            answer(&computer, move |_| {
+                started(vec![delta("partial"), event(&inside)])
+            });
+            assert_eq!(code(&mut client).await, expected, "{error}");
+        }
+        assert_eq!(computer.openai.questions().len(), requests + 2, "{error}");
+
+        let details = hearth.log().of("llm_error");
+        let detail = format!("Error code: {status} - {error} - model - req_1");
+        assert_eq!(details[0]["error"], detail);
+        let detail = format!("error during the reply - {error} - model");
+        assert_eq!(details[1]["error"], detail);
+        assert_eq!(
+            details[2]["error"],
+            format!("error during the reply - {error}")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_failure_without_a_code_counts_by_its_status() {
+    let detail = json!({"detail": "not in this region"});
+    for (status, expected, requests) in [
+        (400, "chatgpt_refused", 1),
+        (401, "sign_in_ended", 2),
+        (403, "chatgpt_refused", 1),
+        // Only a busy server, not a used-up allowance.
+        (429, "llm_unavailable", 3),
+        (503, "llm_unavailable", 3),
+    ] {
+        let computer = Computer::signed_in().await;
+        let body = detail.clone();
+        answer(&computer, move |_| failure(status, body.clone()));
+        let hearth = start(&computer).await;
+        let mut client = hearth.sign_in("desk").await;
+        assert_eq!(code(&mut client).await, expected, "{status}");
+        assert_eq!(computer.openai.questions().len(), requests, "{status}");
+    }
+}
+
+#[tokio::test]
+async fn four_failures_have_four_messages_that_say_what_to_do() {
+    let computer = Computer::signed_in().await;
+    let hearth = start(&computer).await;
+    let mut client = hearth.sign_in("desk").await;
+    let mut messages = Vec::new();
+    for (status, error) in [(429, LIMIT), (401, ""), (403, ""), (503, "")] {
+        let body = json!({"error": {"code": error}});
+        answer(&computer, move |_| failure(status, body.clone()));
+        messages.push(client.ask("t", "hi").await.unwrap_err());
+    }
+    let limit = "The ChatGPT allowance for hearth is used up.\n\
+                 See https://chatgpt.com/settings/usage";
+    assert_eq!(messages[0], ("allowance_used_up".into(), limit.into()));
+    assert!(messages[1].1.contains("Run 'hearth-backend sign-in'"));
+    assert!(messages[2].1.contains("A new sign-in does not help"));
+    assert_eq!(messages[3], unavailable());
+}
+
+#[tokio::test]
+async fn a_used_up_allowance_is_asked_once_for_each_question() {
+    let computer = Computer::signed_in().await;
+    answer(&computer, |request| match request.number {
+        1 | 2 => failure(429, json!({"error": {"code": LIMIT}})),
+        _ => replying(&["back"]),
+    });
+    let hearth = start(&computer).await;
+    let mut client = hearth.sign_in("desk").await;
+    for requests in 1..=2 {
+        assert_eq!(code(&mut client).await, "allowance_used_up");
+        assert_eq!(computer.openai.questions().len(), requests);
+    }
+    assert_eq!(client.ask("t", "hi").await.unwrap(), "back");
+}
+
+#[tokio::test]
+async fn a_refused_token_is_renewed_once() {
+    let computer = Computer::signed_in().await;
+    answer(&computer, |request| match token(request) {
+        "Bearer access-1" => failure(401, json!({"detail": "expired"})),
+        _ => replying(&["ok"]),
+    });
+    let hearth = start(&computer).await;
+    let mut client = hearth.sign_in("desk").await;
+    for _ in 0..2 {
+        assert_eq!(client.ask("t", "hi").await.unwrap(), "ok");
+    }
+    assert_eq!(computer.openai.renewals().len(), 1);
+    assert_eq!(computer.openai.questions().len(), 3);
+}
+
+#[tokio::test]
+async fn an_ended_sign_in_says_so_until_the_next_one_without_a_restart() {
+    let computer = Computer::new().await;
+    computer.openai.answers().expires_in = 30;
+    computer.sign_in().await.unwrap();
+    let hearth = start(&computer).await;
+    let mut client = hearth.sign_in("desk").await;
+    let revoked = json!({"error": "invalid_grant"});
+    computer.openai.answers().refusal = Some((400, revoked));
+    assert_eq!(code(&mut client).await, "sign_in_ended");
+    assert_eq!(code(&mut client).await, "sign_in_ended");
+    assert!(computer.openai.questions().is_empty());
+
+    computer.openai.answers().refusal = None;
+    computer.openai.answers().expires_in = 3600;
+    computer.sign_in().await.unwrap();
+    assert_eq!(client.ask("t", "hi").await.unwrap(), "ok");
+}
+
+#[tokio::test]
+async fn a_chat_that_closes_during_a_renewal_does_not_lose_the_sign_in() {
+    let computer = Computer::new().await;
+    computer.openai.answers().expires_in = 30;
+    computer.sign_in().await.unwrap();
+    computer.openai.answers().expires_in = 3600;
+    computer.openai.answers().renewal_time = Duration::from_millis(300);
+    let hearth = start(&computer).await;
+    let mut client = hearth.sign_in("desk").await;
+    client.say("t", "hi").await;
+    until(|| !computer.openai.renewals().is_empty()).await;
+    drop(client);
+    hearth.log().wait_for("disconnected", 1).await;
+    assert_eq!(computer.file()["access"]["access_token"], "access-1");
+    until(|| computer.file()["access"]["access_token"] == "access-2").await;
+    assert!(computer.openai.questions().is_empty());
+}
+
+/// An OpenAI that shows the token in each text that it can choose freely.
+#[tokio::test]
+async fn no_token_is_in_the_log_or_in_a_message() {
+    let computer = Computer::signed_in().await;
+    let hearth = start(&computer).await;
+    let mut client = hearth.sign_in("desk").await;
+    let mut shown = String::new();
+    // The first failure also causes a renewal, so the next ones have the new token.
+    for status in [401, 400, 403, 429, 500] {
+        answer(&computer, move |request| {
+            let token = token(request);
+            let error = json!({"message": token, "code": null});
+            failure(status, json!({"error": error, "detail": token}))
+        });
+        shown += &client.ask("t", "hi").await.unwrap_err().1;
+        answer(&computer, |request| {
+            let error = json!({"message": token(request), "code": "server_error"});
+            let failed = json!({"type": "response.failed", "response": {"error": error}});
+            started(vec![event(&failed)])
+        });
+        shown += &client.ask("t", "hi").await.unwrap_err().1;
+        answer(&computer, |request| {
+            started(vec![format!("data: {}\n\n", token(request))])
+        });
+        shown += &client.ask("t", "hi").await.unwrap_err().1;
+    }
+    let refusal = json!({"error": {"code": "refresh_token_reused", "message": "refresh-2"}});
+    computer.openai.answers().refusal = Some((401, refusal));
+    answer(&computer, |_| failure(401, json!({})));
+    shown += &client.ask("t", "hi").await.unwrap_err().1;
+
+    assert_eq!(computer.openai.renewals().len(), 2);
+    assert_eq!(hearth.log().of("llm_error").len(), 16);
+    shown += &hearth.log().text();
+    for token in ["access-", "refresh-", "Bearer"] {
+        assert!(!shown.contains(token), "{shown}");
+    }
+}

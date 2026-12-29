@@ -1,9 +1,11 @@
 use std::fs;
 use std::path::Path;
 
-use hearth_backend::config::{BackendConfig, load};
+use hearth_backend::config::{BackendConfig, ProviderConfig, load};
 use hearth_backend::llm::LlmClient;
 use hearth_config::Environment;
+
+use crate::support::no_chatgpt;
 
 const YAML: &str = "\
 providers:
@@ -44,9 +46,15 @@ fn the_example_explains_each_setting_and_works() {
     }
     let config = load_with(&text, &[]).unwrap();
     assert_eq!(config.server.port, 8765);
-    assert_eq!(config.roles["fast"].model, "gemma4:e2b");
-    let provider = &config.providers["openrouter"];
-    assert_eq!(provider.api_key_env.as_deref(), Some("OPENROUTER_API_KEY"));
+    let fast = &config.roles["fast"];
+    assert_eq!(fast.model, "gpt-6.2-sol");
+    assert_eq!(fast.reasoning_effort.as_deref(), Some("low"));
+    let provider = &config.providers[&fast.provider];
+    assert!(matches!(provider, ProviderConfig::ChatGpt));
+    let ProviderConfig::Compatible { api_key_env, .. } = &config.providers["openrouter"] else {
+        panic!("openrouter is not a compatible provider");
+    };
+    assert_eq!(api_key_env.as_deref(), Some("OPENROUTER_API_KEY"));
     assert_eq!(config.history.max_turns.get(), 20);
     assert_eq!(config.llm.timeout.as_secs(), 30);
 
@@ -61,9 +69,39 @@ fn the_example_explains_each_setting_and_works() {
     let config = load_with(&text, &variables).unwrap();
     assert_eq!(config.server.port, 9999);
     assert_eq!(config.history.max_turns.get(), 3);
-    assert_eq!(config.providers.len(), 2);
-    let url = config.providers["local"].base_url.as_str();
-    assert_eq!(url, "https://env.example/v1");
+    assert_eq!(config.providers.len(), 3);
+    let ProviderConfig::Compatible { base_url, .. } = &config.providers["local"] else {
+        panic!("local is not a compatible provider");
+    };
+    assert_eq!(base_url.as_str(), "https://env.example/v1");
+}
+
+#[test]
+fn a_provider_is_an_address_or_chatgpt() {
+    let provider = |settings: &str| YAML.replace("base_url: 'http://127.0.0.1:11434/v1'", settings);
+    let effort = |yaml: String| yaml.replace("model: m", "model: m, reasoning_effort: low");
+    let config = load_with(&effort(provider("type: chatgpt")), &[]).unwrap();
+    assert!(matches!(config.providers["local"], ProviderConfig::ChatGpt));
+    assert_eq!(
+        config.roles["fast"].reasoning_effort.as_deref(),
+        Some("low")
+    );
+
+    let both = "type chatgpt has no base_url and no api_key_env";
+    for (yaml, problem) in [
+        (provider(""), "providers.<name>: base_url is missing"),
+        (provider("type: sk-secret"), "type can only be chatgpt"),
+        (provider("type: chatgpt, base_url: 'http://x/v1'"), both),
+        (provider("type: chatgpt, api_key_env: sk-secret"), both),
+        (
+            effort(YAML.into()),
+            "roles.fast.reasoning_effort needs a provider with type chatgpt",
+        ),
+    ] {
+        let message = error(&yaml);
+        assert!(message.contains(problem), "{message}");
+        assert!(!message.contains("sk-secret"), "{message}");
+    }
 }
 
 #[test]
@@ -167,7 +205,7 @@ fn a_key_in_the_wrong_place_is_an_error_that_does_not_show_it() {
 
     let yaml = YAML.replace("'}", "', api_key_env: sk-secret}");
     let config = load_with(&yaml, &[]).unwrap();
-    let result = LlmClient::new(&config, "fast", &environment(&[]));
+    let result = LlmClient::new(&config, "fast", &environment(&[]), no_chatgpt());
     let message = result.err().unwrap().to_string();
     assert!(
         message.contains("backend.yaml: providers.<name>.api_key_env"),
@@ -199,5 +237,5 @@ fn a_key_comes_from_the_environment_or_dotenv() {
 fn a_provider_without_a_variable_needs_no_key() {
     let config = load_with(YAML, &[]).unwrap();
     assert_eq!(config.api_key("fast", &environment(&[])).unwrap(), None);
-    assert!(LlmClient::new(&config, "fast", &environment(&[])).is_ok());
+    assert!(LlmClient::new(&config, "fast", &environment(&[]), no_chatgpt()).is_ok());
 }

@@ -212,16 +212,39 @@ async fn a_wrong_command_gives_code_2_and_help_gives_code_0() {
     }
 }
 
-/// The files of today: the example settings, a registry from Python, and variables in
-/// capital and small letters.
+/// The example settings from before the sign-in with ChatGPT.
+const OLD_SETTINGS: &str = "\
+server:
+  host: 0.0.0.0
+  port: 8765
+providers:
+  local:
+    base_url: http://localhost:11434/v1
+  openrouter:
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+roles:
+  fast:
+    provider: local
+    model: gemma4:e2b
+  slow:
+    provider: openrouter
+    model: google/gemini-2.5-flash
+history:
+  window_minutes: 10
+  max_turns: 20
+events:
+  dir: data/events
+llm:
+  timeout_s: 30
+";
+
+/// The files of a USER who changes nothing: old settings, a registry from Python, and
+/// variables in capital and small letters.
 #[tokio::test]
 async fn the_server_starts_with_existing_files() {
     let model = Model::replying(&["Hi there."]).await;
-    let example = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../config/backend.example.yaml"
-    );
-    let folder = folder(&fs::read_to_string(example).unwrap());
+    let folder = folder(OLD_SETTINGS);
     fs::write(folder.path().join("config/devices.yaml"), PYTHON_FILE).unwrap();
     let dotenv = "LOCALHOST=127.0.0.1\nhearth_server__host=${LOCALHOST}\n";
     fs::write(folder.path().join(".env"), dotenv).unwrap();
@@ -308,4 +331,55 @@ async fn sign_in_shows_the_link_and_opens_the_browser() {
         errors(&output),
         "hearth-backend: hearth may not use your ChatGPT plan; run sign-in again and allow it\n"
     );
+}
+
+/// Settings for the ChatGPT plan.
+const PLAN_SETTINGS: &str = "\
+server: {host: 127.0.0.1, port: 0}
+providers: {chatgpt: {type: chatgpt}}
+roles: {fast: {provider: chatgpt, model: gpt-6.2-sol, reasoning_effort: low}}
+";
+
+/// A sign-in file with this state.
+fn sign_in_file(state: &str) -> String {
+    format!(
+        r#"{{"ext_agent_host_id": "urn:uuid:1", "client_id": "oaiapp_1", "subject": "user-1",
+            "access": {{"state": "{state}"}}}}"#
+    )
+}
+
+#[tokio::test]
+async fn the_server_needs_a_sign_in_with_the_plan_permission() {
+    let folder = folder(PLAN_SETTINGS);
+    let file = folder.path().join("config/chatgpt.json");
+    let missing = "hearth-backend: there is no sign-in with ChatGPT; \
+                   run 'hearth-backend sign-in' first\n";
+    let without_plan = "hearth-backend: the sign-in with ChatGPT does not allow the use of \
+                        your plan; run 'hearth-backend sign-in' again and allow it\n";
+    for (state, message) in [
+        (None, missing),
+        (Some("not_signed_in"), missing),
+        (Some("without_plan"), without_plan),
+    ] {
+        if let Some(state) = state {
+            fs::write(&file, sign_in_file(state)).unwrap();
+        }
+        let output = run(folder.path(), &["serve"]).await;
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(errors(&output), message);
+    }
+}
+
+#[tokio::test]
+async fn the_server_starts_with_an_ended_sign_in_and_the_question_says_so() {
+    let folder = folder(PLAN_SETTINGS);
+    let config = folder.path().join("config");
+    fs::write(config.join("chatgpt.json"), sign_in_file("ended")).unwrap();
+    fs::write(config.join("devices.yaml"), PYTHON_FILE).unwrap();
+    let (_child, url) = serve(program(folder.path(), &["serve"])).await;
+    let mut client = Client::connect(&url).await;
+    client.hello("desk", "token-from-python").await;
+    let (code, message) = client.ask("t1", "hi").await.unwrap_err();
+    assert_eq!(code, "sign_in_ended");
+    assert!(message.contains("'hearth-backend sign-in'"), "{message}");
 }

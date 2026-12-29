@@ -67,6 +67,8 @@ pub struct Addresses {
     pub token: Url,
     /// The public keys that sign the ID tokens.
     pub keys: Url,
+    /// The questions go here.
+    pub responses: Url,
 }
 
 impl Addresses {
@@ -77,6 +79,7 @@ impl Addresses {
             authorize: url("https://auth.openai.com/api/accounts/authorize"),
             token: url("https://auth.openai.com/api/accounts/oauth/token"),
             keys: url("https://auth.openai.com/.well-known/jwks.json"),
+            responses: url("https://api.openai.com/v1/responses"),
         }
     }
 }
@@ -95,6 +98,9 @@ impl From<String> for SignInError {
 /// Why ChatGPT does not help. The text is for the log and contains no token.
 #[derive(Debug, thiserror::Error)]
 pub enum ChatGptError {
+    /// The plan, or the part of it for hearth.
+    #[error("{0}")]
+    AllowanceUsedUp(String),
     /// Only a new sign-in helps.
     #[error("{0}")]
     SignInEnded(String),
@@ -276,6 +282,25 @@ impl ChatGpt {
         if granted { Ok(()) } else { Err(without_plan()) }
     }
 
+    /// Checks before the start that there was a sign-in. It can have ended since then,
+    /// because the next one works without a restart.
+    pub fn check(&self) -> Result<(), SignInError> {
+        match self.0.file.read()?.map(|saved| saved.access) {
+            Some(Access::Granted(_) | Access::Ended) => Ok(()),
+            Some(Access::WithoutPlan) => Err(fail(
+                "the sign-in with ChatGPT does not allow the use of your plan; \
+                 run 'hearth-backend sign-in' again and allow it",
+            )),
+            Some(Access::NotSignedIn) | None => Err(fail(
+                "there is no sign-in with ChatGPT; run 'hearth-backend sign-in' first",
+            )),
+        }
+    }
+
+    pub(crate) fn responses(&self) -> &Url {
+        &self.0.addresses.responses
+    }
+
     /// An access token for the next request. Renews it shortly before it expires.
     pub async fn access_token(&self) -> Result<String, ChatGptError> {
         let (_, tokens) = self.0.file.tokens()?;
@@ -394,7 +419,7 @@ impl ChatGpt {
         let failed = |error: reqwest::Error| ChatGptError::Unavailable(causes(&error));
         let response = request.send().await.map_err(failed)?;
         if !response.status().is_success() {
-            return Err(Rejection::read(response).await.into());
+            return Err(ChatGptError::read(response, TOKEN_LIMIT).await);
         }
         let body = response.bytes().await.map_err(failed)?;
         // The message of serde_json can quote a token.
@@ -470,51 +495,67 @@ impl From<TokenResponse> for Tokens {
     }
 }
 
-/// An answer of OpenAI that is a failure. It keeps no other text of the answer, because
-/// that could contain a token.
-struct Rejection {
-    status: u16,
-    code: Option<String>,
-    request_id: Option<String>,
-}
-
-impl Rejection {
-    async fn read(response: Response) -> Self {
+impl ChatGptError {
+    /// Reads an answer that is a failure.
+    pub(crate) async fn read(response: Response, limit: Duration) -> Self {
         let status = response.status().as_u16();
-        let request_id = response.headers().get("x-request-id");
-        let request_id = request_id.and_then(|id| Some(id.to_str().ok()?.to_owned()));
+        let request_id = request_id(&response);
         // Some failures have no JSON. Then the status must do.
-        let body: Value = response.json().await.unwrap_or_default();
-        Self {
-            status,
-            code: error_code(&body).map(str::to_owned),
-            request_id,
+        let body = timeout(limit, response.json()).await;
+        let body: Value = body.ok().and_then(Result::ok).unwrap_or_default();
+        let text = format!("Error code: {status}");
+        Self::new(status, text, &body, request_id.as_deref())
+    }
+
+    /// Reads a failure inside a reply, which has no status of its own.
+    pub(crate) fn inside_reply(error: &Value, request_id: Option<&str>) -> Self {
+        let status = match error_code(error) {
+            Some("subscription_sharing_unsupported_capability") => 400,
+            Some("subscription_sharing_invalid_user") => 401,
+            Some(
+                "subscription_sharing_user_not_eligible"
+                | "subscription_sharing_route_not_supported"
+                | "chatpass_v2_scope_not_authorized"
+                | "chatpass_v2_invalid_authorization_context",
+            ) => 403,
+            _ => 500,
+        };
+        let text = "error during the reply".to_owned();
+        Self::new(status, text, error, request_id)
+    }
+
+    /// Adds only codes to the text. The message of OpenAI could contain a token.
+    fn new(status: u16, mut text: String, body: &Value, request_id: Option<&str>) -> Self {
+        let code = error_code(body);
+        let param = body["error"]["param"].as_str();
+        for part in [code, param, request_id].into_iter().flatten() {
+            text = format!("{text} - {part}");
+        }
+        match (code, status) {
+            (Some("subscription_sharing_usage_limit_exceeded"), _) => Self::AllowanceUsedUp(text),
+            (Some("invalid_client"), _) => Self::Refused(text),
+            (Some(code), _) if ENDED_CODES.contains(&code) => Self::SignInEnded(text),
+            (_, 401) => Self::SignInEnded(text),
+            (_, 408 | 409 | 429) => Self::Unavailable(text),
+            (_, 400..500) => Self::Refused(text),
+            _ => Self::Unavailable(text),
         }
     }
 }
 
-/// The code in `{"error": "code"}`, as OAuth has it, or in `{"error": {"code": "code"}}`.
+/// OpenAI can find a request by this.
+pub(crate) fn request_id(response: &Response) -> Option<String> {
+    let id = response.headers().get("x-request-id")?;
+    Some(id.to_str().ok()?.to_owned())
+}
+
+/// The code in `{"error": "code"}`, as OAuth has it, in `{"error": {"code": "code"}}`, or
+/// in `{"code": "code"}`, as an event has it.
 fn error_code(body: &Value) -> Option<&str> {
-    let error = body.get("error")?;
+    let Some(error) = body.get("error") else {
+        return body.get("code")?.as_str();
+    };
     error.as_str().or_else(|| error.get("code")?.as_str())
-}
-
-impl From<Rejection> for ChatGptError {
-    fn from(rejection: Rejection) -> Self {
-        let mut detail = format!("Error code: {}", rejection.status);
-        let parts = [&rejection.code, &rejection.request_id];
-        for part in parts.into_iter().flatten() {
-            detail = format!("{detail} - {part}");
-        }
-        match (rejection.code.as_deref(), rejection.status) {
-            (Some("invalid_client"), _) => Self::Refused(detail),
-            (Some(code), _) if ENDED_CODES.contains(&code) => Self::SignInEnded(detail),
-            (_, 401) => Self::SignInEnded(detail),
-            (_, 408 | 409 | 429) => Self::Unavailable(detail),
-            (_, 400..500) => Self::Refused(detail),
-            _ => Self::Unavailable(detail),
-        }
-    }
 }
 
 /// The file with the sign-in. Whoever writes it holds the lock.

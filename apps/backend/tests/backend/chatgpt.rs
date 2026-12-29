@@ -8,9 +8,10 @@ use hearth_backend::chatgpt::ChatGptError;
 use jsonwebtoken::{Algorithm, EncodingKey};
 use serde_json::{Value, json};
 use tokio::join;
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 
 use crate::openai::{Computer, ISSUED, PLAN, new_key};
+use crate::support::until;
 
 /// The parts of the file that a renewal does not change.
 fn registration(file: &Value) -> [&Value; 3] {
@@ -18,9 +19,7 @@ fn registration(file: &Value) -> [&Value; 3] {
 }
 
 async fn wait_for_renewal(computer: &Computer) {
-    while computer.openai.renewals().is_empty() {
-        sleep(Duration::from_millis(5)).await;
-    }
+    until(|| !computer.openai.renewals().is_empty()).await;
 }
 
 #[tokio::test]
@@ -295,6 +294,7 @@ async fn only_a_final_refusal_ends_the_sign_in() {
             ChatGptError::SignInEnded(_) => "ended",
             ChatGptError::Refused(_) => "refused",
             ChatGptError::Unavailable(_) => "unavailable",
+            ChatGptError::AllowanceUsedUp(_) => "used up",
         };
         assert_eq!(kind, expected, "{case}");
         let text = error.to_string();

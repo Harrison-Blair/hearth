@@ -1,4 +1,5 @@
-//! The connection to the language model. No other file knows HTTP or the provider.
+//! The connection to the language model. Only `chatgpt` knows HTTP and a provider too, for
+//! the sign-in.
 
 use std::time::{Duration, SystemTime};
 
@@ -10,8 +11,12 @@ use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 use url::Url;
 
-use crate::config::BackendConfig;
+use crate::chatgpt::{ChatGpt, ChatGptError, SignInError, request_id};
+use crate::config::{BackendConfig, ProviderConfig};
 use crate::redaction::Redactor;
+
+const ALLOWANCE_USED_UP: &str = "allowance_used_up";
+const SIGN_IN_ENDED: &str = "sign_in_ended";
 
 const MAX_RETRIES: u32 = 2;
 /// The wait before the first retry. It doubles for the next one.
@@ -42,33 +47,103 @@ pub struct LlmError {
     pub code: &'static str,
     /// For the user of the chat.
     pub message: &'static str,
-    /// The cause, only for the log. It contains no API key.
+    /// The cause, only for the log. It contains no API key and no token.
     pub detail: String,
+}
+
+impl From<String> for LlmError {
+    fn from(detail: String) -> Self {
+        Self {
+            code: "llm_unavailable",
+            message: "The assistant is unavailable. Try again.",
+            detail,
+        }
+    }
+}
+
+impl From<ChatGptError> for LlmError {
+    fn from(error: ChatGptError) -> Self {
+        let detail = error.to_string();
+        let (code, message) = match error {
+            ChatGptError::AllowanceUsedUp(_) => (
+                ALLOWANCE_USED_UP,
+                "The ChatGPT allowance for hearth is used up.\n\
+                 See https://chatgpt.com/settings/usage",
+            ),
+            ChatGptError::SignInEnded(_) => (
+                SIGN_IN_ENDED,
+                "ChatGPT needs a new sign-in. Run 'hearth-backend sign-in' on the computer \
+                 of the server, then ask again.",
+            ),
+            ChatGptError::Refused(_) => (
+                "chatgpt_refused",
+                "OpenAI does not allow this ChatGPT account, region or model. A new sign-in \
+                 does not help. The event log of the server has the reason. To go on, choose \
+                 another provider in the settings of the server.",
+            ),
+            ChatGptError::Unavailable(_) => return detail.into(),
+        };
+        Self {
+            code,
+            message,
+            detail,
+        }
+    }
+}
+
+/// What the providers do in different ways.
+enum Api {
+    /// Chat Completions, with an API key if the provider needs one.
+    Compatible { key: Option<String> },
+    /// Responses, paid by the ChatGPT plan of the user.
+    ChatGpt {
+        chatgpt: ChatGpt,
+        reasoning_effort: Option<String>,
+    },
 }
 
 /// The model of one role.
 pub struct LlmClient {
     http: reqwest::Client,
     url: Url,
-    api_key: Option<String>,
+    api: Api,
     model: String,
     timeout: Duration,
     redactor: Redactor,
 }
 
 impl LlmClient {
+    /// `chatgpt` is only used if the provider of the role is `chatgpt`.
     pub fn new(
         config: &BackendConfig,
         role: &str,
         environment: &Environment,
+        chatgpt: ChatGpt,
     ) -> Result<Self, ConfigError> {
         let api_key = config.api_key(role, environment)?;
         let role = &config.roles[role];
-        let mut url = config.providers[&role.provider].base_url.clone();
-        url.path_segments_mut()
-            .expect("an http URL has a path")
-            .pop_if_empty()
-            .extend(["chat", "completions"]);
+        let (url, api) = match &config.providers[&role.provider] {
+            ProviderConfig::Compatible { base_url, .. } => {
+                let mut url = base_url.clone();
+                url.path_segments_mut()
+                    .expect("an http URL has a path")
+                    .pop_if_empty()
+                    .extend(["chat", "completions"]);
+                let key = api_key.map(str::to_owned);
+                (url, Api::Compatible { key })
+            }
+            ProviderConfig::ChatGpt => {
+                let failed = |error: SignInError| ConfigError::new(error.to_string());
+                chatgpt.check().map_err(failed)?;
+                let url = chatgpt.responses().clone();
+                let reasoning_effort = role.reasoning_effort.clone();
+                let api = Api::ChatGpt {
+                    chatgpt,
+                    reasoning_effort,
+                };
+                (url, api)
+            }
+        };
         // A connection that broke while this computer slept must not be used again:
         // HTTP/2 would share it between requests, and HTTP/1 would keep it for long.
         let http = reqwest::Client::builder()
@@ -81,7 +156,7 @@ impl LlmClient {
         Ok(Self {
             http,
             url,
-            api_key: api_key.map(str::to_owned),
+            api,
             model: role.model.clone(),
             timeout: config.llm.timeout,
             redactor: Redactor::new(keys.map(str::to_owned).collect()),
@@ -103,44 +178,77 @@ impl LlmClient {
             })
             .try_flatten()
             .map(|piece| {
-                piece.map_err(|detail: String| LlmError {
-                    code: "llm_unavailable",
-                    message: "The assistant is unavailable. Try again.",
-                    detail: self.redactor.redact(&detail),
+                piece.map_err(|error: LlmError| LlmError {
+                    detail: self.redactor.redact(&error.detail),
+                    ..error
                 })
             })
     }
 
     /// Sends the request until a reply starts. A started reply is never asked for
     /// again, because that could cost twice.
-    async fn open(&self, messages: Vec<ChatMessage>) -> Result<Reply, String> {
-        let body = json!({"model": self.model, "messages": messages, "stream": true});
+    async fn open(&self, messages: Vec<ChatMessage>) -> Result<Reply, LlmError> {
+        let body = self.body(messages);
+        let mut key = match &self.api {
+            Api::Compatible { key } => key.clone(),
+            Api::ChatGpt { chatgpt, .. } => Some(chatgpt.access_token().await?),
+        };
+        let mut renewed = false;
         let mut retries = 0;
         loop {
-            let result = self.send(&body).await;
+            let result = self.send(&body, key.as_deref()).await;
             let backoff = FIRST_BACKOFF * 2_u32.pow(retries);
             let backoff = backoff.mul_f64(1.0 - 0.25 * rand::random::<f64>());
-            let wait = match &result {
+            let (error, wait) = match result {
                 Ok(response) if response.status().is_success() => {
-                    return Ok(Reply::new(result?, self.timeout));
+                    let is_chatgpt = matches!(self.api, Api::ChatGpt { .. });
+                    return Ok(Reply::new(response, self.timeout, is_chatgpt));
                 }
-                Ok(response) => retry_wait(response.status(), response.headers(), backoff),
-                Err(_) => Some(backoff),
+                Ok(response) => {
+                    let wait = retry_wait(response.status(), response.headers(), backoff);
+                    (self.status_error(response).await, wait)
+                }
+                Err(detail) => (detail.into(), Some(backoff)),
             };
+            if let Api::ChatGpt { chatgpt, .. } = &self.api
+                && error.code == SIGN_IN_ENDED
+                && !renewed
+                && let Some(old) = key
+            {
+                key = Some(chatgpt.renew(old).await?);
+                renewed = true;
+                continue;
+            }
             match wait {
-                Some(wait) if retries < MAX_RETRIES => {
-                    drop(result);
+                // OpenAI reports a used-up allowance like a server that is only busy.
+                Some(wait) if retries < MAX_RETRIES && error.code != ALLOWANCE_USED_UP => {
                     sleep(wait).await;
                     retries += 1;
                 }
-                _ => return Err(self.status_error(result?).await),
+                _ => return Err(error),
             }
         }
     }
 
-    async fn send(&self, body: &Value) -> Result<Response, String> {
+    fn body(&self, messages: Vec<ChatMessage>) -> Value {
+        let Api::ChatGpt {
+            reasoning_effort, ..
+        } = &self.api
+        else {
+            return json!({"model": self.model, "messages": messages, "stream": true});
+        };
+        // OpenAI accepts only this on a plan: it stores nothing and streams the reply.
+        let mut body =
+            json!({"model": self.model, "input": messages, "store": false, "stream": true});
+        if let Some(effort) = reasoning_effort {
+            body["reasoning"] = json!({"effort": effort});
+        }
+        body
+    }
+
+    async fn send(&self, body: &Value, key: Option<&str>) -> Result<Response, String> {
         let mut request = self.http.post(self.url.clone()).json(body);
-        if let Some(key) = &self.api_key {
+        if let Some(key) = key {
             request = request.bearer_auth(key);
         }
         match timeout(self.timeout, request.send()).await {
@@ -149,15 +257,18 @@ impl LlmClient {
         }
     }
 
-    async fn status_error(&self, response: Response) -> String {
+    async fn status_error(&self, response: Response) -> LlmError {
+        if let Api::ChatGpt { .. } = self.api {
+            return ChatGptError::read(response, self.timeout).await.into();
+        }
         let error = format!("Error code: {}", response.status().as_u16());
         let body: Value = match timeout(self.timeout, response.json()).await {
             Ok(Ok(body)) => body,
-            _ => return error,
+            _ => return error.into(),
         };
         match error_message(body.get("error").unwrap_or(&body)) {
-            Some(message) => format!("{error} - {message}"),
-            None => error,
+            Some(message) => format!("{error} - {message}").into(),
+            None => error.into(),
         }
     }
 }
@@ -191,6 +302,8 @@ fn retry_after_s(headers: &HeaderMap) -> Option<f64> {
 struct Reply {
     response: Response,
     timeout: Duration,
+    /// Whether the events are those of Responses and not of Chat Completions.
+    is_chatgpt: bool,
     /// Received bytes that are not yet a full line.
     buffer: Vec<u8>,
     /// The `data` lines of the event that is not yet complete.
@@ -217,10 +330,11 @@ struct Delta {
 }
 
 impl Reply {
-    fn new(response: Response, timeout: Duration) -> Self {
+    fn new(response: Response, timeout: Duration, is_chatgpt: bool) -> Self {
         Self {
             response,
             timeout,
+            is_chatgpt,
             buffer: Vec::new(),
             data: Vec::new(),
             finished: false,
@@ -228,9 +342,16 @@ impl Reply {
     }
 
     /// The next text, or `None` after a complete reply.
-    async fn next_piece(&mut self) -> Result<Option<String>, String> {
+    async fn next_piece(&mut self) -> Result<Option<String>, LlmError> {
         loop {
             while let Some(data) = self.next_event()? {
+                if self.is_chatgpt {
+                    match self.read_event(&data)? {
+                        Some(piece) => return Ok(Some(piece)),
+                        None if self.finished => return Ok(None),
+                        None => continue,
+                    }
+                }
                 if data.starts_with("[DONE]") {
                     return self.end();
                 }
@@ -242,17 +363,20 @@ impl Reply {
             match timeout(self.timeout, self.response.chunk()).await {
                 Ok(Ok(Some(bytes))) => self.buffer.extend_from_slice(&bytes),
                 Ok(Ok(None)) => return self.end(),
-                Ok(Err(error)) => return Err(causes(&error.without_url())),
-                Err(_) => return Err(format!("the model sent nothing for {:?}", self.timeout)),
+                Ok(Err(error)) => return Err(causes(&error.without_url()).into()),
+                Err(_) => {
+                    return Err(format!("the model sent nothing for {:?}", self.timeout).into());
+                }
             }
         }
     }
 
-    fn end(&self) -> Result<Option<String>, String> {
+    fn end(&self) -> Result<Option<String>, LlmError> {
         if self.finished {
             Ok(None)
         } else {
-            Err("the reply ended without a completion signal".into())
+            let detail = "the reply ended without a completion signal";
+            Err(detail.to_owned().into())
         }
     }
 
@@ -270,6 +394,32 @@ impl Reply {
             }
         }
         Ok(None)
+    }
+
+    /// Reads an event of Responses.
+    fn read_event(&mut self, data: &str) -> Result<Option<String>, LlmError> {
+        let event: Value = serde_json::from_str(data)
+            .map_err(|error| format!("invalid data from the model: {error}"))?;
+        let failure = match event["type"].as_str() {
+            Some("response.output_text.delta") => {
+                let piece = event["delta"].as_str().unwrap_or_default();
+                return Ok(Some(piece.to_owned()).filter(|piece| !piece.is_empty()));
+            }
+            Some("response.completed") => {
+                self.finished = true;
+                return Ok(None);
+            }
+            Some("response.incomplete") => {
+                let reason = &event["response"]["incomplete_details"]["reason"];
+                return Err(format!("the reply is incomplete: {reason}").into());
+            }
+            Some("response.failed") => &event["response"],
+            Some("error") => &event,
+            // Many events only report progress.
+            _ => return Ok(None),
+        };
+        let request_id = request_id(&self.response);
+        Err(ChatGptError::inside_reply(failure, request_id.as_deref()).into())
     }
 
     fn read_chunk(&mut self, data: &str) -> Result<Option<String>, String> {

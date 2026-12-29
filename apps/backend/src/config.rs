@@ -49,12 +49,49 @@ impl Default for ServerConfig {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-pub struct ProviderConfig {
-    /// The root of an OpenAI-compatible API.
-    #[serde(deserialize_with = "http_url")]
-    pub base_url: Url,
-    /// The environment variable that holds the API key.
-    pub api_key_env: Option<String>,
+#[serde(try_from = "ProviderSettings")]
+pub enum ProviderConfig {
+    /// An OpenAI-compatible API.
+    Compatible {
+        /// The root of the API.
+        base_url: Url,
+        /// The environment variable that holds the API key.
+        api_key_env: Option<String>,
+    },
+    /// The ChatGPT plan of the user. Its addresses are not settings, because a wrong one
+    /// would send the token to another computer.
+    ChatGpt,
+}
+
+/// A provider as the file has it.
+#[derive(Deserialize)]
+struct ProviderSettings {
+    r#type: Option<String>,
+    #[serde(default, deserialize_with = "http_url")]
+    base_url: Option<Url>,
+    api_key_env: Option<String>,
+}
+
+impl TryFrom<ProviderSettings> for ProviderConfig {
+    type Error = &'static str;
+
+    fn try_from(settings: ProviderSettings) -> Result<Self, Self::Error> {
+        let ProviderSettings {
+            r#type,
+            base_url,
+            api_key_env,
+        } = settings;
+        match (r#type.as_deref(), base_url) {
+            (None, Some(base_url)) => Ok(Self::Compatible {
+                base_url,
+                api_key_env,
+            }),
+            (None, None) => Err("base_url is missing"),
+            (Some("chatgpt"), None) if api_key_env.is_none() => Ok(Self::ChatGpt),
+            (Some("chatgpt"), _) => Err("type chatgpt has no base_url and no api_key_env"),
+            (Some(_), _) => Err("type can only be chatgpt"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -62,6 +99,8 @@ pub struct RoleConfig {
     /// A name from `providers`.
     pub provider: String,
     pub model: String,
+    /// How long the model thinks before it answers. Only for a `chatgpt` provider.
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -127,7 +166,7 @@ impl BackendConfig {
     ) -> Result<Option<&'a str>, ConfigError> {
         let provider = &self.providers[&self.roles[role].provider];
         let key = provider.api_key(environment);
-        if provider.api_key_env.is_some() && key.is_none() {
+        if provider.api_key_env().is_some() && key.is_none() {
             // The setting can hold the key itself by mistake, so do not show it.
             let problem = format!(
                 "providers.<name>.api_key_env names a variable that is not set in the \
@@ -140,11 +179,18 @@ impl BackendConfig {
 }
 
 impl ProviderConfig {
+    fn api_key_env(&self) -> Option<&str> {
+        match self {
+            Self::Compatible { api_key_env, .. } => api_key_env.as_deref(),
+            Self::ChatGpt => None,
+        }
+    }
+
     /// The API key, if the provider has one and its variable is set.
     pub fn api_key<'a>(&self, environment: &'a Environment) -> Option<&'a str> {
         // The provider ignores spaces around the key. With them, the redaction would not
         // find the key in an error of the provider.
-        let key = environment.get(self.api_key_env.as_ref()?)?.trim();
+        let key = environment.get(self.api_key_env()?)?.trim();
         Some(key).filter(|key| !key.is_empty())
     }
 }
@@ -169,17 +215,23 @@ fn check(config: &BackendConfig) -> Result<(), String> {
         return Err("roles.fast is required".into());
     }
     for (name, role) in &config.roles {
-        if !config.providers.contains_key(&role.provider) {
-            let name = if name == "fast" { name } else { "<name>" };
+        let name = if name == "fast" { name } else { "<name>" };
+        let Some(provider) = config.providers.get(&role.provider) else {
             return Err(format!("roles.{name}.provider is not in providers"));
+        };
+        if role.reasoning_effort.is_some() && !matches!(provider, ProviderConfig::ChatGpt) {
+            return Err(format!(
+                "roles.{name}.reasoning_effort needs a provider with type chatgpt"
+            ));
         }
     }
     Ok(())
 }
 
-fn http_url<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Url, D::Error> {
+fn http_url<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Url>, D::Error> {
     let text = String::deserialize(deserializer)?;
     parse_url(&text, &["http", "https"])
+        .map(Some)
         .ok_or_else(|| D::Error::custom("must be an http(s) URL with a host"))
 }
 

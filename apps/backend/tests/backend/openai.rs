@@ -6,7 +6,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Form, Json, Router};
@@ -22,6 +22,8 @@ use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::time::sleep;
 use url::Url;
+
+use crate::support::{Request, started};
 
 pub const PLAN: &str = "chatgpt.tokens.use.direct";
 const SCOPES: &str =
@@ -55,6 +57,8 @@ pub struct Answers {
     pub refusal: Option<(u16, Value)>,
     /// The time that a renewal takes.
     pub renewal_time: Duration,
+    /// Answers the questions.
+    pub reply: Box<dyn Fn(&Request) -> Response + Send>,
 }
 
 #[derive(Default)]
@@ -62,6 +66,7 @@ struct Records {
     links: Vec<Fields>,
     exchanges: Vec<Fields>,
     renewals: Vec<Fields>,
+    questions: Vec<Value>,
     /// The number of the last tokens.
     tokens: usize,
 }
@@ -89,12 +94,14 @@ impl OpenAi {
                 algorithm: Algorithm::RS256,
                 refusal: None,
                 renewal_time: Duration::ZERO,
+                reply: Box::new(|_| replying(&["ok"])),
             }),
             records: Mutex::default(),
         }));
         let app = Router::new()
             .route("/token", post(tokens))
             .route("/keys", get(keys))
+            .route("/responses", post(responses))
             .with_state(openai.clone());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         openai
@@ -107,6 +114,7 @@ impl OpenAi {
             authorize: url("/authorize"),
             token: url("/token"),
             keys: url("/keys"),
+            responses: url("/responses"),
         }
     }
 
@@ -129,6 +137,11 @@ impl OpenAi {
 
     pub fn renewals(&self) -> Vec<Fields> {
         self.records().renewals.clone()
+    }
+
+    /// The bodies of all questions until now.
+    pub fn questions(&self) -> Vec<Value> {
+        self.records().questions.clone()
     }
 
     /// Opens the link, approves it, and goes to the callback address.
@@ -184,6 +197,45 @@ async fn keys() -> Json<JwkSet> {
     let mut key = Jwk::from_encoding_key(&KEY, Algorithm::RS256).unwrap();
     key.common.key_id = Some("key-1".into());
     Json(JwkSet { keys: vec![key] })
+}
+
+async fn responses(
+    State(openai): State<OpenAi>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut records = openai.records();
+    records.questions.push(body.clone());
+    let number = records.questions.len();
+    drop(records);
+    let request = Request {
+        number,
+        headers,
+        body,
+    };
+    (openai.answers().reply)(&request)
+}
+
+/// One event of a reply.
+pub fn event(event: &Value) -> String {
+    let name = event["type"].as_str().unwrap();
+    format!("event: {name}\ndata: {event}\n\n")
+}
+
+pub fn delta(text: &str) -> String {
+    event(&json!({"type": "response.output_text.delta", "delta": text}))
+}
+
+pub fn completed() -> String {
+    event(&json!({"type": "response.completed", "response": {"status": "completed"}}))
+}
+
+/// A complete reply.
+pub fn replying(pieces: &[&str]) -> Response {
+    let mut events = vec![event(&json!({"type": "response.created", "response": {}}))];
+    events.extend(pieces.iter().map(|text| delta(text)));
+    events.push(completed());
+    started(events)
 }
 
 fn oauth_error(code: &str) -> Response {
