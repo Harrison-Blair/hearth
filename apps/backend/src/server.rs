@@ -1,6 +1,7 @@
 //! The WebSocket server: connections, sign-in of devices, and turns.
 
 use std::collections::BTreeSet;
+use std::future::poll_fn;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::pin;
@@ -349,20 +350,26 @@ impl Assistant {
                 return;
             }
         }
-        let done = ServerMessage::ReplyDone {
-            turn_id: turn_id.clone(),
-        };
-        if client.send(done).await.is_err() {
-            return;
-        }
         let turn = Turn {
             device_id: device_id.to_owned(),
             user_text: text,
             reply_text: reply.clone(),
             started_at,
         };
-        // Before the log, because the next question can come during a slow write.
-        self.history.lock().unwrap().add(Utc::now(), turn);
+        let done = ServerMessage::ReplyDone {
+            turn_id: turn_id.clone(),
+        };
+        // The next question can come right after `reply_done`, before this task goes on. So
+        // the history is locked during each try to send, but not during a wait between them.
+        let mut send = pin!(client.send(done));
+        let sent = poll_fn(|context| {
+            let history = self.history.lock().unwrap();
+            send.as_mut().poll(context).map_ok(|()| history)
+        });
+        match sent.await {
+            Ok(mut history) => history.add(Utc::now(), turn),
+            Err(_) => return,
+        }
         let _ = self.log(Event::Reply {
             device_id,
             turn_id: &turn_id,

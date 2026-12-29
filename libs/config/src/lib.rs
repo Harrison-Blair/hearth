@@ -146,9 +146,10 @@ pub fn parse_url(text: &str, schemes: &[&str]) -> Option<Url> {
 /// Loads the settings of one program.
 ///
 /// `T` must be a struct with serde's `Deserialize`. Its field names are the
-/// setting names. An unknown name in the file is an error, also without
-/// `deny_unknown_fields`. An error from a `deserialize_with` or `try_from` in `T`
-/// gets the file and the setting in front, so its message must not show the value.
+/// setting names, and a map in `T` contains groups. An unknown name in the file is
+/// an error, also without `deny_unknown_fields`. An error from a `deserialize_with`
+/// or `try_from` in `T` gets the file and the setting in front, so its message must
+/// not show the value.
 pub fn load<T: DeserializeOwned>(
     path: &Path,
     prefix: &str,

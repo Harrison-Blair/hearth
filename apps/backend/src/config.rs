@@ -26,6 +26,9 @@ pub struct BackendConfig {
     pub events: EventsConfig,
     #[serde(default)]
     pub llm: LlmConfig,
+    /// The file of these settings, for errors.
+    #[serde(skip)]
+    path: PathBuf,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -109,7 +112,8 @@ impl Default for LlmConfig {
 
 /// Loads and checks the settings of the server.
 pub fn load(path: &Path, environment: &Environment) -> Result<BackendConfig, ConfigError> {
-    let config: BackendConfig = hearth_config::load(path, "HEARTH_", environment)?;
+    let mut config: BackendConfig = hearth_config::load(path, "HEARTH_", environment)?;
+    config.path = path.to_owned();
     check(&config).map_err(|problem| ConfigError::invalid(path, problem))?;
     Ok(config)
 }
@@ -129,10 +133,11 @@ impl BackendConfig {
         let key = environment.get(variable).map(str::trim);
         // The setting can hold the key itself by mistake, so do not show it.
         key.filter(|key| !key.is_empty()).map(Some).ok_or_else(|| {
-            ConfigError::new(format!(
+            let problem = format!(
                 "providers.{provider}.api_key_env names a variable that is not set \
                  in the environment or .env"
-            ))
+            );
+            ConfigError::invalid(&self.path, problem)
         })
     }
 }

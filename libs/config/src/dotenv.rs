@@ -4,7 +4,7 @@
 /// One readable `NAME=value` statement, or the line number of one that is not.
 pub(crate) type Statement = Result<(String, String), usize>;
 
-/// Splits a file into statements. Names without `=` have no value and are left out.
+/// Splits a file into statements. A name without `=` is not one.
 pub(crate) fn parse(text: &str) -> Vec<Statement> {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let text = text.trim_start_matches('\u{feff}');
@@ -18,7 +18,9 @@ pub(crate) fn parse(text: &str) -> Vec<Statement> {
         let line = 1 + text[..text.len() - rest.len()].matches('\n').count();
         match statement(&mut rest) {
             Some((name, Some(value))) => statements.push(Ok((name, value))),
-            Some((_, None)) => {}
+            // A comment has no name.
+            Some((name, None)) if name.is_empty() => {}
+            Some((_, None)) => statements.push(Err(line)),
             None => {
                 statements.push(Err(line));
                 rest = &rest[line_length(rest)..];

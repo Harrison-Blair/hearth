@@ -179,48 +179,53 @@ fn numbers_in_the_file_can_have_quotes_or_no_fraction() {
 
 #[test]
 fn unknown_names_are_errors() {
+    let server = "server: unknown setting, possible are host, port";
+    let provider = "providers.local: unknown setting, possible are base_url, api_key_env";
+    let top = "unknown setting, possible are server, providers, token, timeout_s";
     let cases = [
-        (YAML.replace("  port:", "  prot:"), "server.prot"),
-        (format!("{YAML}extra: 1\n"), "extra"),
+        (YAML.replace("  port:", "  prot:"), server),
+        (format!("{YAML}extra: 1\n"), top),
         (
             YAML.replace("base_url:", "api_key: k\n    base_url:"),
-            "providers.local.api_key",
-        ),
-    ];
-    for (yaml, setting) in cases {
-        assert_eq!(
-            error(&yaml, &[]),
-            format!("invalid config backend.yaml: {setting}: unknown setting")
-        );
-    }
-    assert_eq!(
-        error(YAML, &[("HEARTH_SERVER__PROT", "1")]),
-        "invalid config backend.yaml: server.prot: unknown setting"
-    );
-}
-
-/// After a forgotten space, YAML reads `name:value` as a name.
-#[test]
-fn an_impossible_name_is_not_shown() {
-    let cases = [
-        (
-            "providers: {local: {base_url: 'http://h', api_key:sk-secret}}",
-            "providers.local.<invalid name>: unknown setting",
-        ),
-        (
-            "{providers: {}, token:sk-secret}",
-            "<invalid name>: unknown setting",
-        ),
-        (
-            "providers: {local:sk-secret}",
-            "providers.<invalid name>: expected a group of settings",
+            provider,
         ),
     ];
     for (yaml, problem) in cases {
-        assert_eq!(
-            error(yaml, &[]),
-            format!("invalid config backend.yaml: {problem}")
-        );
+        let expected = format!("invalid config backend.yaml: {problem}");
+        assert_eq!(error(&yaml, &[]), expected);
+    }
+    for (name, problem) in [
+        ("HEARTH_SERVER__PROT", server),
+        ("HEARTH_PROVIDERS__LOCAL__API_KEY", provider),
+    ] {
+        let expected = format!("invalid config backend.yaml: {problem}");
+        assert_eq!(error(YAML, &[(name, "1")]), expected);
+    }
+}
+
+/// After a forgotten space or a comma in the place of a colon, YAML reads a key as a name.
+#[test]
+fn a_key_that_became_a_name_is_not_shown() {
+    let key = "sk-or-v1-123abc456def";
+    let local = "local: {base_url: 'http://h'";
+    for (yaml, group) in [
+        (
+            format!("providers: {{{local}, api_key_env, {key}}}}}"),
+            "providers.local: ",
+        ),
+        (
+            format!("providers: {{{local}, api_key_env:{key}}}}}"),
+            "providers.local: ",
+        ),
+        (format!("providers: {{{local}}}, {key}}}"), "providers: "),
+        (format!("providers: {{local:{key}}}"), "providers: "),
+        (format!("{{providers: {{}}, token, {key}}}"), "unknown"),
+        (format!("{{providers: {{}}, token:{key}}}"), "unknown"),
+    ] {
+        let message = error(&yaml, &[]);
+        let start = format!("invalid config backend.yaml: {group}");
+        assert!(message.starts_with(&start), "{message}");
+        assert!(!message.contains(key), "{message}");
     }
 }
 
@@ -257,10 +262,7 @@ fn errors_name_the_setting_but_never_show_the_value() {
         (YAML.replace("from-yaml", "{a: sk-secret}"), "token"),
         (format!("{YAML}timeout_s: {secret}\n"), "timeout_s"),
         (format!("providers: {secret}\n"), "providers"),
-        (
-            format!("providers:\n  local: {secret}\n"),
-            "providers.local",
-        ),
+        (format!("providers:\n  local: {secret}\n"), "providers"),
         (
             YAML.replace("http://localhost/v1", secret),
             "providers.local.base_url",

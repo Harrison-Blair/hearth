@@ -77,16 +77,31 @@ async fn settings_errors_name_the_problem() {
 async fn settings_errors_do_not_show_a_key() {
     let yaml = settings("http://localhost/v1", Path::new("."), "");
     for (name, setting) in [
-        ("api_key", "providers.stub.api_key"),
+        ("api_key", "providers.stub: unknown setting"),
         ("api_key_env", "providers.stub.api_key_env"),
     ] {
         let wrong = format!("{name}: super-secret-value");
         let folder = folder(&yaml.replace("api_key_env: STUB_KEY", &wrong));
         let output = run(folder.path(), &["serve"]).await;
         assert_eq!(output.status.code(), Some(1));
-        assert!(errors(&output).contains(setting), "{}", errors(&output));
+        let start = format!("hearth-backend: invalid config config/backend.yaml: {setting}");
+        assert!(errors(&output).starts_with(&start), "{}", errors(&output));
         assert!(!errors(&output).contains("super-secret-value"));
     }
+}
+
+#[tokio::test]
+async fn a_line_in_dotenv_without_a_value_gives_a_warning() {
+    let folder = tempfile::tempdir().unwrap();
+    let text = "# comment\nEMPTY=\n\nHEARTH_SERVER__HOST\nexport NAME # comment\nLAST=x\n";
+    fs::write(folder.path().join(".env"), text).unwrap();
+    let output = run(folder.path(), &["serve"]).await;
+    assert_eq!(
+        errors(&output),
+        "warning: .env: ignored line 4, which is not NAME=value\n\
+         warning: .env: ignored line 5, which is not NAME=value\n\
+         hearth-backend: config file not found: config/backend.yaml\n"
+    );
 }
 
 #[tokio::test]

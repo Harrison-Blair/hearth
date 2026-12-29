@@ -159,14 +159,20 @@ fn the_fast_role_and_its_provider_must_exist() {
 fn a_key_in_the_wrong_place_is_an_error_that_does_not_show_it() {
     let yaml = YAML.replace("'}", "', api_key: sk-secret}");
     let message = error(&yaml);
-    assert!(message.contains("providers.local.api_key"), "{message}");
+    assert!(
+        message.contains("providers.local: unknown setting"),
+        "{message}"
+    );
     assert!(!message.contains("sk-secret"), "{message}");
 
     let yaml = YAML.replace("'}", "', api_key_env: sk-secret}");
     let config = load_with(&yaml, &[]).unwrap();
     let result = LlmClient::new(&config, "fast", &environment(&[]));
     let message = result.err().unwrap().to_string();
-    assert!(message.contains("providers.local.api_key_env"), "{message}");
+    assert!(
+        message.contains("backend.yaml: providers.local.api_key_env"),
+        "{message}"
+    );
     assert!(!message.contains("sk-secret"), "{message}");
 }
 

@@ -129,6 +129,11 @@ async fn a_reply_without_an_end_is_an_error() {
     let mut client = hearth.sign_in("desk").await;
     assert_eq!(client.ask("truncated", "first").await, Err(unavailable()));
     assert_eq!(client.ask("next", "second").await.unwrap(), "recovered");
+    // The partial answer is not in the memory.
+    assert_eq!(
+        model.requests()[1]["messages"],
+        json!([{"role": "user", "content": "[desk] second"}])
+    );
     assert_eq!(hearth.log().of("llm_error")[0]["turn_id"], "truncated");
     let replies = hearth.log().of("reply");
     assert_eq!(replies.len(), 1);

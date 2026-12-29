@@ -109,17 +109,23 @@ impl<'de> Deserializer<'de> for Setting {
             }
         }
         let settings = self.into_map()?;
-        if let Some(name) = settings
-            .keys()
-            .find(|name| !fields.contains(&name.as_str()))
-        {
-            return Err(Problem::new("unknown setting").inside(name));
+        if settings.keys().any(|name| !fields.contains(&name.as_str())) {
+            // The unknown name can be a key or a token in the wrong place.
+            let possible = fields.join(", ");
+            return Err(Problem::new(format!(
+                "unknown setting, possible are {possible}"
+            )));
         }
         visitor.visit_map(Settings::new(settings))
     }
 
     fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Problem> {
-        visitor.visit_map(Settings::new(self.into_map()?))
+        let settings = self.into_map()?;
+        if !settings.values().all(Value::is_object) {
+            // Here too, the name can be a key or a token.
+            return Err(Problem::new("expected a group of settings for each name"));
+        }
+        visitor.visit_map(Settings::new(settings))
     }
 
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Problem> {
@@ -194,7 +200,8 @@ impl<'de> MapAccess<'de> for Settings {
     }
 }
 
-/// What is wrong with which setting. It never contains the value of a setting.
+/// What is wrong with which setting. It never contains the value of a setting or an
+/// unknown name.
 #[derive(Debug)]
 pub(crate) struct Problem {
     setting: String,
@@ -209,15 +216,8 @@ impl Problem {
         }
     }
 
-    /// Puts the name of a setting or a group in front. After a forgotten space, as in
-    /// `{token:secret}`, the name contains the value, so only a possible name is shown.
+    /// Puts the name of a setting or a group in front.
     fn inside(mut self, group: &str) -> Self {
-        let possible = |byte: u8| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-');
-        let group = if !group.is_empty() && group.bytes().all(possible) {
-            group
-        } else {
-            "<invalid name>"
-        };
         self.setting = if self.setting.is_empty() {
             group.to_owned()
         } else {
