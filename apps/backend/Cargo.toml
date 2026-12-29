@@ -1,0 +1,33 @@
+[package]
+name = "hearth-backend"
+description = "The hearth server"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = "0.23.1"
+chrono = { version = "0.4.46", default-features = false, features = ["now", "serde"] }
+clap = { version = "4.6.10", features = ["derive"] }
+futures-util.workspace = true
+hearth-config.workspace = true
+hearth-protocol.workspace = true
+httpdate = "1.0.4"
+rand = "0.10.5"
+reqwest = { version = "0.13.5", features = ["json", "stream"] }
+serde.workspace = true
+serde-saphyr.workspace = true
+serde_json.workspace = true
+sha2 = "0.11.3"
+subtle = "2.6.1"
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-tungstenite.workspace = true
+tokio-util = { version = "0.7.20", features = ["rt"] }
+url.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+nix = { workspace = true, features = ["signal"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["process", "test-util"] }

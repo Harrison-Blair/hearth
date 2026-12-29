@@ -1,0 +1,21 @@
+[package]
+name = "hearth-tests"
+description = "Tests that need more than one hearth program"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[test]]
+name = "end_to_end"
+path = "end_to_end.rs"
+
+[dev-dependencies]
+axum.workspace = true
+futures-util.workspace = true
+hearth-backend.workspace = true
+hearth-chat.workspace = true
+hearth-config.workspace = true
+hearth-protocol.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }

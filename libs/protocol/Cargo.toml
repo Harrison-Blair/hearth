@@ -1,0 +1,10 @@
+[package]
+name = "hearth-protocol"
+description = "WebSocket messages between hearth clients and the backend"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

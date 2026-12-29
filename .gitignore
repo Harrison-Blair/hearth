@@ -7,6 +7,9 @@ config/devices.yaml
 # Runtime data
 data/
 
+# Rust
+target/
+
 # Python
 .venv/
 __pycache__/

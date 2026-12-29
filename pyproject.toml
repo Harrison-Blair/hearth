@@ -19,6 +19,7 @@ hearth-protocol = { workspace = true }
 
 [tool.uv.workspace]
 members = ["libs/*", "apps/*"]
+exclude = ["libs/config"]
 
 [dependency-groups]
 dev = [
