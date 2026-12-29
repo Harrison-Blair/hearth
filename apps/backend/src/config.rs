@@ -119,33 +119,42 @@ pub fn load(path: &Path, environment: &Environment) -> Result<BackendConfig, Con
 }
 
 impl BackendConfig {
-    /// The API key of a provider, or `None` if the provider needs none.
+    /// The API key for the provider of a role, or `None` if the provider needs none.
     pub fn api_key<'a>(
         &self,
-        provider: &str,
+        role: &str,
         environment: &'a Environment,
     ) -> Result<Option<&'a str>, ConfigError> {
-        let Some(variable) = &self.providers[provider].api_key_env else {
-            return Ok(None);
-        };
-        // The provider ignores spaces around the key. With them, the redaction would not
-        // find the key in an error of the provider.
-        let key = environment.get(variable).map(str::trim);
-        // The setting can hold the key itself by mistake, so do not show it.
-        key.filter(|key| !key.is_empty()).map(Some).ok_or_else(|| {
+        let provider = &self.providers[&self.roles[role].provider];
+        let key = provider.api_key(environment);
+        if provider.api_key_env.is_some() && key.is_none() {
+            // The setting can hold the key itself by mistake, so do not show it.
             let problem = format!(
-                "providers.{provider}.api_key_env names a variable that is not set \
-                 in the environment or .env"
+                "providers.<name>.api_key_env names a variable that is not set in the \
+                 environment or .env; it is the provider of roles.{role}"
             );
-            ConfigError::invalid(&self.path, problem)
-        })
+            return Err(ConfigError::invalid(&self.path, problem));
+        }
+        Ok(key)
     }
 }
 
+impl ProviderConfig {
+    /// The API key, if the provider has one and its variable is set.
+    pub fn api_key<'a>(&self, environment: &'a Environment) -> Option<&'a str> {
+        // The provider ignores spaces around the key. With them, the redaction would not
+        // find the key in an error of the provider.
+        let key = environment.get(self.api_key_env.as_ref()?)?.trim();
+        Some(key).filter(|key| !key.is_empty())
+    }
+}
+
+/// The errors do not show a name from `providers` or `roles`, except `fast`: a key can
+/// stand there by mistake.
 fn check(config: &BackendConfig) -> Result<(), String> {
-    let providers = config.providers.keys().map(|name| ("provider", name));
-    let roles = config.roles.keys().map(|name| ("role", name));
-    for (kind, name) in providers.chain(roles) {
+    let providers = config.providers.keys().map(|name| ("providers", name));
+    let roles = config.roles.keys().map(|name| ("roles", name));
+    for (group, name) in providers.chain(roles) {
         let valid = name.split(['_', '-']).all(|part| {
             !part.is_empty()
                 && part
@@ -153,7 +162,7 @@ fn check(config: &BackendConfig) -> Result<(), String> {
                     .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
         });
         if !valid {
-            return Err(format!("{kind} name \"{name}\" must match {NAME_RULE}"));
+            return Err(format!("a name in {group} must match {NAME_RULE}"));
         }
     }
     if !config.roles.contains_key("fast") {
@@ -161,6 +170,7 @@ fn check(config: &BackendConfig) -> Result<(), String> {
     }
     for (name, role) in &config.roles {
         if !config.providers.contains_key(&role.provider) {
+            let name = if name == "fast" { name } else { "<name>" };
             return Err(format!("roles.{name}.provider is not in providers"));
         }
     }

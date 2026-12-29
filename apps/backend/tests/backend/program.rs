@@ -77,8 +77,8 @@ async fn settings_errors_name_the_problem() {
 async fn settings_errors_do_not_show_a_key() {
     let yaml = settings("http://localhost/v1", Path::new("."), "");
     for (name, setting) in [
-        ("api_key", "providers.stub: unknown setting"),
-        ("api_key_env", "providers.stub.api_key_env"),
+        ("api_key", "providers.<name>: unknown setting"),
+        ("api_key_env", "providers.<name>.api_key_env"),
     ] {
         let wrong = format!("{name}: super-secret-value");
         let folder = folder(&yaml.replace("api_key_env: STUB_KEY", &wrong));
@@ -87,6 +87,61 @@ async fn settings_errors_do_not_show_a_key() {
         let start = format!("hearth-backend: invalid config config/backend.yaml: {setting}");
         assert!(errors(&output).starts_with(&start), "{}", errors(&output));
         assert!(!errors(&output).contains("super-secret-value"));
+    }
+}
+
+/// A key that replaced a name leaves the settings below it as they were.
+#[tokio::test]
+async fn settings_errors_do_not_show_a_key_in_the_place_of_a_name() {
+    let good = "\
+server: {port: 0}
+providers:
+  local:
+    base_url: http://localhost/v1
+  openrouter:
+    base_url: https://localhost/v1
+    api_key_env: OPENROUTER_API_KEY
+roles:
+  fast:
+    provider: local
+    model: m
+  slow:
+    provider: openrouter
+    model: m
+";
+    let capital = "sk-proj-FakeKey9QQQ";
+    let small = "sk-or-v1-123abc456def";
+    let provider = |key: &str| good.replace("openrouter:", &format!("{key}:"));
+    let used = |key: &str| {
+        let yaml = provider(key).replace("provider: local", "provider: openrouter");
+        yaml.replace("provider: openrouter", &format!("provider: {key}"))
+    };
+    let role = |name: &str, key: &str| good.replace(name, &format!("{key}:"));
+    let bad_url = |yaml: String| yaml.replace("https://localhost", "localhost");
+    let no_model = |yaml: String| yaml.replace("openrouter\n    model: m", "openrouter");
+
+    let rule = "must match [a-z0-9]+([_-][a-z0-9]+)*";
+    let bad_provider = format!("a name in providers {rule}");
+    let bad_role = format!("a name in roles {rule}");
+    let url = "providers.<name>.base_url: must be an http(s) URL with a host";
+    let model = "roles.<name>.model: this setting is missing";
+    let variable = "providers.<name>.api_key_env names a variable that is not set in the \
+                    environment or .env; it is the provider of roles.fast";
+    for (yaml, problem) in [
+        (provider(capital), &*bad_provider),
+        (provider(small), "roles.<name>.provider is not in providers"),
+        (bad_url(provider(capital)), url),
+        (bad_url(provider(small)), url),
+        (used(small), variable),
+        (role("slow:", capital), &*bad_role),
+        (role("fast:", small), "roles.fast is required"),
+        (no_model(role("slow:", capital)), model),
+        (no_model(role("slow:", small)), model),
+    ] {
+        let output = run(folder(&yaml).path(), &["serve"]).await;
+        assert_eq!(output.status.code(), Some(1));
+        let expected = format!("hearth-backend: invalid config config/backend.yaml: {problem}\n");
+        assert_eq!(errors(&output), expected);
     }
 }
 

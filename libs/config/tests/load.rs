@@ -180,7 +180,7 @@ fn numbers_in_the_file_can_have_quotes_or_no_fraction() {
 #[test]
 fn unknown_names_are_errors() {
     let server = "server: unknown setting, possible are host, port";
-    let provider = "providers.local: unknown setting, possible are base_url, api_key_env";
+    let provider = "providers.<name>: unknown setting, possible are base_url, api_key_env";
     let top = "unknown setting, possible are server, providers, token, timeout_s";
     let cases = [
         (YAML.replace("  port:", "  prot:"), server),
@@ -211,11 +211,11 @@ fn a_key_that_became_a_name_is_not_shown() {
     for (yaml, group) in [
         (
             format!("providers: {{{local}, api_key_env, {key}}}}}"),
-            "providers.local: ",
+            "providers.<name>: ",
         ),
         (
             format!("providers: {{{local}, api_key_env:{key}}}}}"),
-            "providers.local: ",
+            "providers.<name>: ",
         ),
         (format!("providers: {{{local}}}, {key}}}"), "providers: "),
         (format!("providers: {{local:{key}}}"), "providers: "),
@@ -265,7 +265,7 @@ fn errors_name_the_setting_but_never_show_the_value() {
         (format!("providers:\n  local: {secret}\n"), "providers"),
         (
             YAML.replace("http://localhost/v1", secret),
-            "providers.local.base_url",
+            "providers.<name>.base_url",
         ),
     ];
     for (yaml, setting) in cases {
@@ -324,12 +324,8 @@ fn one_variable_cannot_replace_a_whole_group() {
     ];
     let expected = "invalid config backend.yaml: server: expected a group of settings";
     assert_eq!(error(YAML, &process[..1]), expected);
+    assert_eq!(error(YAML, &process), expected);
     assert_eq!(error(YAML, &[process[1], process[0]]), expected);
-    let message = error(YAML, &process);
-    assert!(
-        message.contains(": server: this is not a group"),
-        "{message}"
-    );
 }
 
 #[test]
@@ -340,6 +336,10 @@ fn a_variable_cannot_go_deeper_than_a_setting() {
         ("HEARTH_SERVER__HOST__IP", "server.host"),
         ("HEARTH_SERVER__PORT__X", "server.port"),
         ("HEARTH_TOKEN__X", "token"),
+        (
+            "HEARTH_PROVIDERS__SK-SECRET__BASE_URL__X",
+            "providers.<name>.base_url",
+        ),
     ] {
         for yaml in [YAML, absent] {
             let message = error(yaml, &[(name, "127.0.0.2")]);
@@ -384,7 +384,7 @@ fn a_url_needs_a_host() {
 fn a_missing_setting_is_named() {
     assert_eq!(
         error("providers:\n  local: {}\n", &[]),
-        "invalid config backend.yaml: providers.local.base_url: this setting is missing"
+        "invalid config backend.yaml: providers.<name>.base_url: this setting is missing"
     );
     assert_eq!(
         error("", &[]),

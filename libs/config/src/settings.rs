@@ -40,22 +40,22 @@ impl From<Value> for Setting {
     }
 }
 
-/// Puts text at a path. A value on the way that is not a group is an error.
-fn replace(target: &mut Value, path: &[String], text: String) -> Result<(), Problem> {
+/// Puts text at a path. A value on the way that is not a group becomes a list. No setting
+/// is a list, so this gives an error at the place where the names are known.
+fn replace(target: &mut Value, path: &[String], text: String) {
     let Some((name, path)) = path.split_first() else {
         *target = Value::String(text);
-        return Ok(());
+        return;
     };
     if target.is_null() {
         *target = Value::Object(Map::new());
     }
-    let Value::Object(settings) = target else {
-        return Err(Problem::new(
-            "this is not a group of settings, but a variable sets a part of it",
-        ));
-    };
-    replace(settings.entry(name).or_insert(Value::Null), path, text)
-        .map_err(|problem| problem.inside(name))
+    match target {
+        Value::Object(settings) => {
+            replace(settings.entry(name).or_insert(Value::Null), path, text);
+        }
+        _ => *target = Value::Array(Vec::new()),
+    }
 }
 
 /// Reads numbers and booleans from a typed value or from text.
@@ -105,7 +105,7 @@ impl<'de> Deserializer<'de> for Setting {
     ) -> Result<V::Value, Problem> {
         for (path, text) in std::mem::take(&mut self.overrides) {
             if fields.contains(&path[0].as_str()) {
-                replace(&mut self.value, &path, text)?;
+                replace(&mut self.value, &path, text);
             }
         }
         let settings = self.into_map()?;
@@ -116,7 +116,7 @@ impl<'de> Deserializer<'de> for Setting {
                 "unknown setting, possible are {possible}"
             )));
         }
-        visitor.visit_map(Settings::new(settings))
+        visitor.visit_map(Settings::new(settings, true))
     }
 
     fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Problem> {
@@ -125,7 +125,7 @@ impl<'de> Deserializer<'de> for Setting {
             // Here too, the name can be a key or a token.
             return Err(Problem::new("expected a group of settings for each name"));
         }
-        visitor.visit_map(Settings::new(settings))
+        visitor.visit_map(Settings::new(settings, false))
     }
 
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Problem> {
@@ -146,8 +146,8 @@ impl<'de> Deserializer<'de> for Setting {
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Problem> {
         match self.value {
             Value::String(text) => visitor.visit_string(text),
-            Value::Object(settings) => visitor.visit_map(Settings::new(settings)),
-            Value::Array(_) => Err(Problem::new("a list is not possible here")),
+            Value::Object(settings) => visitor.visit_map(Settings::new(settings, false)),
+            Value::Array(_) => Err(Problem::new("a list or a group is not possible here")),
             // The message of serde_json shows the value.
             scalar => scalar.deserialize_any(visitor).map_err(|_| {
                 Problem::new("expected text; a text that looks like a number needs quotes")
@@ -165,14 +165,22 @@ impl<'de> Deserializer<'de> for Setting {
 struct Settings {
     entries: map::IntoIter,
     next: Option<(String, Value)>,
+    /// Whether the names are fields of the settings type. The user chooses the others, and a
+    /// key or a token can stand there by mistake, so an error does not show them.
+    known: bool,
 }
 
 impl Settings {
-    fn new(settings: Map<String, Value>) -> Self {
+    fn new(settings: Map<String, Value>, known: bool) -> Self {
         Self {
             entries: settings.into_iter(),
             next: None,
+            known,
         }
+    }
+
+    fn shown<'a>(&self, name: &'a str) -> &'a str {
+        if self.known { name } else { "<name>" }
     }
 }
 
@@ -190,18 +198,18 @@ impl<'de> MapAccess<'de> for Settings {
         let key = Setting::from(Value::String(name.clone()));
         seed.deserialize(key)
             .map(Some)
-            .map_err(|problem| problem.inside(name))
+            .map_err(|problem| problem.inside(self.shown(name)))
     }
 
     fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, Problem> {
         let (name, value) = self.next.take().expect("serde asks for the key first");
         seed.deserialize(Setting::from(value))
-            .map_err(|problem| problem.inside(&name))
+            .map_err(|problem| problem.inside(self.shown(&name)))
     }
 }
 
-/// What is wrong with which setting. It never contains the value of a setting or an
-/// unknown name.
+/// What is wrong with which setting. It contains only names of the settings type, and
+/// never a value.
 #[derive(Debug)]
 pub(crate) struct Problem {
     setting: String,

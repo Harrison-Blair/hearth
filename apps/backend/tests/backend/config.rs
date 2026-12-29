@@ -83,11 +83,11 @@ fn names_of_providers_and_roles_follow_the_rule() {
     for name in ["OpenRouter", "my__local", "_x", "x-", ""] {
         let provider = format!("{YAML}  '{name}': {{provider: local, model: m}}\n");
         let message = error(&provider);
-        let expected = format!("role name \"{name}\" {rule}");
+        let expected = format!("a name in roles {rule}");
         assert!(message.contains(&expected), "{message}");
 
         let message = error(&YAML.replace("local", &format!("'{name}'")));
-        let expected = format!("provider name \"{name}\" {rule}");
+        let expected = format!("a name in providers {rule}");
         assert!(message.contains(&expected), "{message}");
     }
     for name in ["open-router", "lan_box", "x9"] {
@@ -115,12 +115,12 @@ fn a_provider_needs_an_http_url() {
     ];
     for url in urls {
         let message = error(&YAML.replace("http://127.0.0.1:11434/v1", url));
-        assert!(message.contains("providers.local.base_url: "), "{message}");
+        assert!(message.contains("providers.<name>.base_url: "), "{message}");
         assert!(!message.contains(url), "{message}");
 
         let variable = ("HEARTH_PROVIDERS__LOCAL__BASE_URL", url);
         let message = load_with(YAML, &[variable]).unwrap_err();
-        assert!(message.contains("providers.local.base_url: "), "{message}");
+        assert!(message.contains("providers.<name>.base_url: "), "{message}");
     }
 }
 
@@ -160,7 +160,7 @@ fn a_key_in_the_wrong_place_is_an_error_that_does_not_show_it() {
     let yaml = YAML.replace("'}", "', api_key: sk-secret}");
     let message = error(&yaml);
     assert!(
-        message.contains("providers.local: unknown setting"),
+        message.contains("providers.<name>: unknown setting"),
         "{message}"
     );
     assert!(!message.contains("sk-secret"), "{message}");
@@ -170,7 +170,7 @@ fn a_key_in_the_wrong_place_is_an_error_that_does_not_show_it() {
     let result = LlmClient::new(&config, "fast", &environment(&[]));
     let message = result.err().unwrap().to_string();
     assert!(
-        message.contains("backend.yaml: providers.local.api_key_env"),
+        message.contains("backend.yaml: providers.<name>.api_key_env"),
         "{message}"
     );
     assert!(!message.contains("sk-secret"), "{message}");
@@ -181,7 +181,7 @@ fn a_key_comes_from_the_environment_or_dotenv() {
     let yaml = YAML.replace("'}", "', api_key_env: TEST_API_KEY}");
     let config = load_with(&yaml, &[]).unwrap();
     let variables = environment(&[("TEST_API_KEY", "from-environment")]);
-    let key = config.api_key("local", &variables).unwrap();
+    let key = config.api_key("fast", &variables).unwrap();
     assert_eq!(key, Some("from-environment"));
 
     let folder = tempfile::tempdir().unwrap();
@@ -189,15 +189,15 @@ fn a_key_comes_from_the_environment_or_dotenv() {
     fs::write(&dotenv, "TEST_API_KEY=from-dotenv\n").unwrap();
     let none: [(&str, &str); 0] = [];
     let variables = Environment::with_variables(none, &dotenv).unwrap();
-    let key = config.api_key("local", &variables).unwrap();
+    let key = config.api_key("fast", &variables).unwrap();
     assert_eq!(key, Some("from-dotenv"));
 
-    assert!(config.api_key("local", &environment(&[])).is_err());
+    assert!(config.api_key("fast", &environment(&[])).is_err());
 }
 
 #[test]
 fn a_provider_without_a_variable_needs_no_key() {
     let config = load_with(YAML, &[]).unwrap();
-    assert_eq!(config.api_key("local", &environment(&[])).unwrap(), None);
+    assert_eq!(config.api_key("fast", &environment(&[])).unwrap(), None);
     assert!(LlmClient::new(&config, "fast", &environment(&[])).is_ok());
 }

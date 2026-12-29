@@ -62,8 +62,8 @@ impl LlmClient {
         role: &str,
         environment: &Environment,
     ) -> Result<Self, ConfigError> {
+        let api_key = config.api_key(role, environment)?;
         let role = &config.roles[role];
-        let api_key = config.api_key(&role.provider, environment)?;
         let mut url = config.providers[&role.provider].base_url.clone();
         url.path_segments_mut()
             .expect("an http URL has a path")
@@ -76,17 +76,15 @@ impl LlmClient {
             .pool_idle_timeout(Duration::from_secs(5))
             .build()
             .map_err(|error| ConfigError::new(causes(&error)))?;
-        let keys = config.providers.keys().filter_map(|provider| {
-            let key = config.api_key(provider, environment).ok()??;
-            Some(key.to_owned())
-        });
+        let providers = config.providers.values();
+        let keys = providers.filter_map(|provider| provider.api_key(environment));
         Ok(Self {
             http,
             url,
             api_key: api_key.map(str::to_owned),
             model: role.model.clone(),
             timeout: config.llm.timeout,
-            redactor: Redactor::new(keys.collect()),
+            redactor: Redactor::new(keys.map(str::to_owned).collect()),
         })
     }
 
