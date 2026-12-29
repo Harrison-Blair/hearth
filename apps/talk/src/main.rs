@@ -30,10 +30,11 @@ fn main() -> ExitCode {
 fn run() -> Result<(), Box<dyn Error>> {
     let environment = Environment::read(Path::new(".env"))?;
     let config = ChatConfig::load(Path::new("config/chat.yaml"), &environment)?;
-    let microphone = Microphone::find()?;
+    // A missing microphone ends the program now, not at the first Enter.
+    Microphone::find()?;
     let recognizer = Recognizer::load(Path::new(MODEL))?;
     let runtime = Runtime::new()?;
-    let result = talk(&runtime, &config, &microphone, &recognizer);
+    let result = talk(&runtime, &config, &recognizer);
     // A plain drop waits for a name lookup that still runs.
     runtime.shutdown_background();
     result
@@ -42,13 +43,13 @@ fn run() -> Result<(), Box<dyn Error>> {
 fn talk(
     runtime: &Runtime,
     config: &ChatConfig,
-    microphone: &Microphone,
     recognizer: &Recognizer,
 ) -> Result<(), Box<dyn Error>> {
     let connecting = ChatClient::connect(&config.backend_url, &config.device_id, &config.token);
     let mut client = runtime.block_on(connecting)?;
     while wait_for_enter("Press Enter and speak.")? {
-        let recording = microphone.record()?;
+        // The default of the system can change between two recordings.
+        let recording = Microphone::find()?.record()?;
         if !wait_for_enter("recording... Press Enter to send.")? {
             break;
         }

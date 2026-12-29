@@ -167,6 +167,33 @@ async fn a_microphone_with_integers_is_heard() {
 
 #[tokio::test]
 #[ignore = "needs the speech model"]
+async fn a_new_default_microphone_is_heard() {
+    let (listener, url) = listen().await;
+    let folder = folder(&url, "token");
+    let folder = folder.path();
+    let sound = to_48_khz_stereo(&test_clip());
+    let microphone = Microphone::with_integers(folder, &sound);
+    let mut command = command();
+    microphone.connect(&mut command, folder);
+    // The program starts with another one, which takes every format.
+    let (configuration, new) = (folder.join("alsa.conf"), folder.join("new.conf"));
+    fs::rename(&configuration, &new).unwrap();
+    fs::write(&configuration, "pcm.!default { type null }\n").unwrap();
+    let mut talk = start(&mut command);
+    let mut peer = Peer::accept(&listener).await;
+    see(&mut talk, START).await;
+
+    fs::rename(new, configuration).unwrap();
+
+    press_enter(&mut talk).await;
+    see(&mut talk, RECORDING).await;
+    microphone.wait();
+    press_enter(&mut talk).await;
+    assert_words(&peer.question().await.1);
+}
+
+#[tokio::test]
+#[ignore = "needs the speech model"]
 async fn silence_is_not_sent_or_kept() {
     let (listener, url) = listen().await;
     let folder = folder(&url, "token");

@@ -4,8 +4,7 @@
 mod common;
 
 use std::f32::consts::TAU;
-use std::fs::{self, Permissions};
-use std::os::unix::fs::PermissionsExt;
+use std::fs;
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
@@ -85,10 +84,11 @@ fn clips_are_kept_as_wav_and_text() {
 
 #[test]
 fn a_clip_that_cannot_be_written_is_an_error() {
-    let folder = tempfile::tempdir().unwrap();
-    fs::set_permissions(folder.path(), Permissions::from_mode(0o500)).unwrap();
+    let file = tempfile::NamedTempFile::new().unwrap();
+    clips::save(file.path(), &[0.5], "text").unwrap_err();
 
-    let error = clips::save(folder.path(), &[0.5], "text").unwrap_err();
+    // This folder exists, but takes no file, also from root.
+    let error = clips::save(Path::new("/proc"), &[0.5], "text").unwrap_err();
 
     assert!(error.to_string().contains("cannot write"), "{error}");
 }

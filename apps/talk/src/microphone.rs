@@ -22,7 +22,7 @@ pub struct Microphone {
 }
 
 impl Microphone {
-    /// Finds the microphone. This does not record.
+    /// Finds the one that is the default now. This does not record.
     pub fn find() -> Result<Self, MicrophoneError> {
         let device = cpal::default_host()
             .default_input_device()
