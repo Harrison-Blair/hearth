@@ -12,10 +12,11 @@ path = "end_to_end.rs"
 
 [dev-dependencies]
 axum.workspace = true
+futures-util.workspace = true
 hearth-backend.workspace = true
 hearth-chat.workspace = true
 hearth-config.workspace = true
-nix = { workspace = true, features = ["signal"] }
+nix = { workspace = true, features = ["fs", "signal"] }
 serde_json.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
