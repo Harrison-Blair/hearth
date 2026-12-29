@@ -64,7 +64,7 @@ impl DeviceStore {
         }
         let yaml = fs::read(&self.path)
             .map_err(|error| DeviceError(format!("cannot read device registry {path}: {error}")))?;
-        // As in the Python version.
+        // Keeps the meaning of existing files.
         let options = serde_saphyr::options! { duplicate_keys: DuplicateKeyPolicy::LastWins };
         let devices: Option<_> = serde_saphyr::from_slice_with_options(&yaml, options).map_err(
             // The message of the library can quote the file, so give only the place.

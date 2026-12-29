@@ -7,14 +7,14 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.23.1"
-chrono = { version = "0.4.46", default-features = false, features = ["now", "serde"] }
+chrono = { version = "0.4.46", default-features = false, features = ["now"] }
 clap = { version = "4.6.10", features = ["derive"] }
 futures-util.workspace = true
 hearth-config.workspace = true
 hearth-protocol.workspace = true
 httpdate = "1.0.4"
 rand = "0.10.5"
-reqwest = { version = "0.13.5", features = ["json", "stream"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "system-proxy"] }
 serde.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true

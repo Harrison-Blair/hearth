@@ -147,7 +147,7 @@ pub fn load<T: DeserializeOwned>(
     }
     let yaml = fs::read(path).map_err(|error| ConfigError::unreadable(path, error))?;
     let options = serde_saphyr::options! {
-        // Both as in the Python version.
+        // Both keep the meaning of existing files.
         duplicate_keys: DuplicateKeyPolicy::LastWins,
         strict_booleans: true,
     };

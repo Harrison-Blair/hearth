@@ -7,29 +7,25 @@ LLM through an OpenAI-compatible API and streams the reply back.
 ## Layout
 
 ```
-libs/protocol/  hearth-protocol -> import hearth.protocol (wire models)
-apps/backend/   hearth-backend  -> import hearth.backend (server, LLM, history)
-apps/chat/      hearth-chat     -> import hearth.chat (console client)
+libs/protocol/  hearth-protocol: WebSocket messages
+libs/config/    hearth-config: settings from YAML, .env and the environment
+apps/backend/   hearth-backend: server, LLM, history
+apps/chat/      hearth-chat: terminal chat
+tests/          hearth-tests: the chat together with the server
 config/         example configs; the real YAML files are gitignored
 ```
 
-`backend` and `chat` depend on `protocol`. `chat` never imports `backend`, and
-`backend` never imports `chat`.
-
-## Namespace packages
-
-`src/hearth/` is a namespace package and must not contain an `__init__.py`.
-Only `src/hearth/<name>/__init__.py` exists for each distribution. Do not add a
-guard test for this.
+`backend` and `chat` depend on `protocol` and `config`. `chat` never imports
+`backend`, and `backend` never imports `chat`. Only `tests/` imports both.
 
 ## Commands
 
+`rust-toolchain.toml` selects the Rust version, and rustup installs it.
+
 ```
-uv sync
-uv run ruff check
-uv run ruff format --check
-uv run pyright
-uv run pytest
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
 ```
 
 ## Secrets
@@ -44,11 +40,14 @@ stores only their SHA-256 hashes. `config/backend.yaml`, `config/chat.yaml`,
 
 ```
 cp config/backend.example.yaml config/backend.yaml
-uv run hearth-backend add-device desk
+cargo run -q --release --bin hearth-backend add-device desk
 cp config/chat.example.yaml config/chat.yaml   # put the printed token in token:
-uv run hearth-backend serve
-uv run hearth-chat                              # in another terminal
+cargo run -q --release --bin hearth-backend serve
+cargo run -q --release --bin hearth-chat        # in another terminal
 ```
+
+The first command after a change builds the program and prints nothing until it is
+ready.
 
 Point `roles.fast` at a local Ollama model (`gemma4:e2b` by default) or another
 OpenAI-compatible provider. `slow` is configured but unused by the skeleton.
