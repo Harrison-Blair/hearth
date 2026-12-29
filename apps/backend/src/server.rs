@@ -95,27 +95,27 @@ impl Server {
 /// Listens on each address of the host. `localhost` has one for IPv4 and one for IPv6.
 async fn listen(config: &ServerConfig) -> io::Result<Vec<TcpListener>> {
     let ServerConfig { host, port } = config;
-    let failed = |error: io::Error| {
-        io::Error::new(
-            error.kind(),
-            format!("cannot listen on {host}:{port}: {error}"),
-        )
+    // The setting can hold a key in the wrong place, so no error shows its text.
+    let failed = |place: &str, error: io::Error| {
+        io::Error::new(error.kind(), format!("cannot listen on {place}: {error}"))
     };
-    let addresses = lookup_host((host.as_str(), *port)).await.map_err(failed)?;
+    let addresses = lookup_host((host.as_str(), *port))
+        .await
+        .map_err(|error| failed("the address in server.host", error))?;
     let mut listeners = Vec::new();
     let mut unavailable = None;
     for address in addresses.collect::<BTreeSet<_>>() {
-        match bind(address) {
+        match bind(address).map_err(|error| failed(&address.to_string(), error)) {
             Ok(listener) => listeners.push(listener),
             // The name can have an IPv6 address on a computer without IPv6.
             Err(error) if error.kind() == io::ErrorKind::AddrNotAvailable => {
                 unavailable = Some(error);
             }
-            Err(error) => return Err(failed(error)),
+            Err(error) => return Err(error),
         }
     }
     match unavailable {
-        Some(error) if listeners.is_empty() => Err(failed(error)),
+        Some(error) if listeners.is_empty() => Err(error),
         _ => Ok(listeners),
     }
 }
@@ -268,7 +268,10 @@ impl Assistant {
                 }
             }
         };
-        let device_id = device_id.as_deref();
+        // An unknown name can be a token in the wrong place, so the log does not show it.
+        let device_id = device_id
+            .as_deref()
+            .filter(|name| self.devices.contains(name).unwrap_or(false));
         self.log(Event::AuthRejected { device_id, reason })?;
         Err(end)
     }
