@@ -68,13 +68,18 @@ async fn serve(devices: DeviceStore) -> Result<(), Box<dyn Error>> {
     let chatgpt = ChatGpt::new(CHATGPT_PATH, Addresses::openai())?;
     let llm = LlmClient::new(&config, "fast", &environment, chatgpt.clone())?;
     let mut interrupts = signal(SignalKind::interrupt())?;
+    let mut terminations = signal(SignalKind::terminate())?;
     let server = Server::start(&config, devices, llm).await?;
     println!(
         "hearth-backend listening on ws://{}:{}",
         config.server.host,
         server.address().port()
     );
-    interrupts.recv().await;
+    // Ctrl-C, or the end of the service.
+    tokio::select! {
+        _ = interrupts.recv() => {}
+        _ = terminations.recv() => {}
+    }
     server.stop().await;
     chatgpt.finish_renewals().await;
     Ok(())

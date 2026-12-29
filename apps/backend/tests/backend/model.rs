@@ -5,7 +5,7 @@ use std::time::{Duration, Instant, SystemTime};
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use futures_util::TryStreamExt;
+use futures_util::{TryStreamExt, stream};
 use hearth_backend::llm::{ChatMessage, LlmClient, LlmError};
 use hearth_config::Environment;
 use serde_json::json;
@@ -13,7 +13,7 @@ use tokio::time::timeout;
 
 use crate::support::{
     Hearth, KEY, Model, failure, finish, load, no_chatgpt, piece, reply, settings, slowly, started,
-    unavailable,
+    streamed, unavailable,
 };
 
 /// Asks the model without a server, with a limit of 1 s.
@@ -171,6 +171,25 @@ async fn a_third_failure_is_the_error() {
     let error = ask(&model.url).await.unwrap_err();
     assert_eq!(error.detail, "Error code: 500");
     assert_eq!(model.requests().len(), 3);
+}
+
+/// Before the next try, only the headers of a failure count.
+#[tokio::test]
+async fn a_failure_whose_text_never_comes_is_tried_again_at_once() {
+    let model = Model::start(|request| async move {
+        if request.number <= 2 {
+            let mut response = failure(503, &[("retry-after-ms", "1")]);
+            *response.body_mut() = streamed(stream::pending()).into_body();
+            response
+        } else {
+            reply(&["recovered"])
+        }
+    })
+    .await;
+    let start = Instant::now();
+    assert_eq!(ask(&model.url).await.unwrap(), "recovered");
+    // The limit for the text of one failure is 1 s.
+    assert!(start.elapsed() < Duration::from_millis(900));
 }
 
 #[tokio::test]

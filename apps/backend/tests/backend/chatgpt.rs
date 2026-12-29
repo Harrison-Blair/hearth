@@ -8,6 +8,8 @@ use hearth_backend::chatgpt::ChatGptError;
 use jsonwebtoken::{Algorithm, EncodingKey};
 use serde_json::{Value, json};
 use tokio::join;
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
 use tokio::time::timeout;
 
 use crate::openai::{Computer, ISSUED, PLAN, new_key};
@@ -62,12 +64,6 @@ async fn a_wrong_answer_is_refused_and_the_saved_sign_in_stays() {
     let past = json!({"exp": 1});
     let cases = [
         (
-            vec![("state", "other")],
-            json!({}),
-            "belongs to another sign-in",
-        ),
-        (vec![("state", "")], json!({}), "belongs to another sign-in"),
-        (
             vec![("client_id", "oaiapp_2")],
             json!({}),
             "another registration",
@@ -103,6 +99,34 @@ async fn a_wrong_answer_is_refused_and_the_saved_sign_in_stays() {
         }
         assert_eq!(computer.file(), before, "{case}");
     }
+}
+
+/// The browser can still have a page of an earlier sign-in.
+#[tokio::test]
+async fn an_old_link_does_not_end_the_sign_in() {
+    let computer = Computer::new().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let callback = format!("http://{}/auth/callback", listener.local_addr().unwrap());
+    let (sender, link) = oneshot::channel();
+    let chatgpt = computer.chatgpt();
+    let sign_in = chatgpt.sign_in(listener, |link| sender.send(link.clone()).unwrap());
+    let browser = async {
+        let link = link.await.unwrap();
+        for old in [
+            "state=old&code=code-1&client_id=oaiapp_2",
+            "state=old&error=access_denied",
+            "code=code-1&client_id=oaiapp_2",
+        ] {
+            let page = reqwest::get(format!("{callback}?{old}")).await.unwrap();
+            let page = page.text().await.unwrap();
+            assert!(page.contains("This link is old"), "{old}: {page}");
+        }
+        computer.openai.clone().browse(link).await;
+    };
+    let (result, ()) = join!(sign_in, browser);
+    result.unwrap();
+    assert_eq!(computer.openai.exchanges().len(), 1);
+    assert_eq!(computer.file()["client_id"], ISSUED);
 }
 
 #[tokio::test]
@@ -141,8 +165,12 @@ async fn the_first_sign_in_needs_an_issued_client_id() {
 #[tokio::test]
 async fn a_failed_first_sign_in_does_not_lead_to_a_second_registration() {
     let computer = Computer::new().await;
-    computer.openai.answers().refusal = Some((500, json!({})));
-    computer.sign_in().await.unwrap_err();
+    computer.openai.answers().refusal = Some((500, json!({"detail": "no code-1"})));
+    let error = computer.sign_in().await.unwrap_err().to_string();
+    assert!(
+        error.ends_with("Error code: 500 - no [REDACTED]"),
+        "{error}"
+    );
     computer.openai.answers().refusal = None;
     computer.sign_in().await.unwrap();
     let links = computer.openai.links();
@@ -166,6 +194,29 @@ async fn without_the_plan_permission_the_next_sign_in_asks_again() {
     assert_eq!(link["client_id"], ISSUED);
     assert_eq!(link["prompt"], "consent");
     assert_eq!(computer.chatgpt().access_token().await.unwrap(), "access-2");
+}
+
+/// The user can take the permission back in the settings of ChatGPT.
+#[tokio::test]
+async fn a_renewal_without_the_plan_permission_needs_a_new_sign_in() {
+    let computer = Computer::new().await;
+    computer.openai.answers().expires_in = 30;
+    computer.sign_in().await.unwrap();
+    let scope = computer.openai.answers().scope.clone();
+    computer.openai.answers().scope = scope.replace(PLAN, "");
+    let chatgpt = computer.chatgpt();
+    for _ in 0..2 {
+        let error = chatgpt.access_token().await.unwrap_err();
+        assert!(matches!(error, ChatGptError::SignInEnded(_)), "{error}");
+    }
+    assert_eq!(computer.openai.renewals().len(), 1);
+    assert_eq!(computer.file()["access"], json!({"state": "without_plan"}));
+
+    computer.openai.answers().scope = scope;
+    computer.openai.answers().expires_in = 3600;
+    computer.sign_in().await.unwrap();
+    assert_eq!(computer.openai.links()[1]["prompt"], "consent");
+    assert_eq!(chatgpt.access_token().await.unwrap(), "access-3");
 }
 
 #[tokio::test]
@@ -277,6 +328,9 @@ async fn only_a_final_refusal_ends_the_sign_in() {
         (401, nested("refresh_token_reused"), "ended"),
         (401, json!({"error": "invalid_client"}), "refused"),
         (403, json!({"detail": "refresh-1"}), "refused"),
+        (401, json!({}), "unavailable"),
+        (401, json!({"detail": "refresh-1"}), "unavailable"),
+        (401, nested("another_code"), "unavailable"),
         (429, json!({}), "unavailable"),
         (500, json!({}), "unavailable"),
         (200, json!({"access_token": "access-2"}), "unavailable"),

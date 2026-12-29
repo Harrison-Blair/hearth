@@ -1,4 +1,4 @@
-//! Removes API keys from text for the log.
+//! Removes API keys and tokens from text.
 
 pub struct Redactor {
     secrets: Vec<String>,

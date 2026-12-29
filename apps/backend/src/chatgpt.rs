@@ -30,6 +30,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::llm::causes;
+use crate::redaction::Redactor;
 
 pub const CHATGPT_PATH: &str = "config/chatgpt.json";
 /// The browser brings the answer of OpenAI to this address.
@@ -218,12 +219,7 @@ impl ChatGpt {
             redirect_uri: format!("http://{address}{CALLBACK_PATH}"),
         };
         show(&self.link(&saved, &attempt));
-        let callback = receive(listener).await?;
-        if callback.state.as_ref() != Some(&attempt.state) {
-            return Err(fail(
-                "the answer of the browser belongs to another sign-in; run sign-in again",
-            ));
-        }
+        let callback = receive(listener, attempt.state).await?;
         if let Some(error) = callback.error {
             return Err(match error.as_str() {
                 "access_denied" => without_plan(),
@@ -271,8 +267,7 @@ impl ChatGpt {
             )));
         }
         saved.subject = Some(subject);
-        let scopes = response.scope.as_deref().unwrap_or_default();
-        let granted = scopes.split(' ').any(|scope| scope == PLAN_SCOPE);
+        let granted = response.scope.as_deref().is_some_and(allows_plan);
         saved.access = if granted {
             Access::Granted(response.into())
         } else {
@@ -349,6 +344,12 @@ impl ChatGpt {
             return Ok(current.access_token);
         }
         let result = match renewed {
+            // Without a scope in the answer, the permissions stay.
+            Ok(response) if !response.scope.as_deref().is_none_or(allows_plan) => {
+                saved.access = Access::WithoutPlan;
+                let reason = "the sign-in does not allow the use of the plan any more";
+                Err(ChatGptError::SignInEnded(reason.into()))
+            }
             Ok(response) => {
                 let tokens = Tokens::from(response);
                 let access_token = tokens.access_token.clone();
@@ -419,7 +420,12 @@ impl ChatGpt {
         let failed = |error: reqwest::Error| ChatGptError::Unavailable(causes(&error));
         let response = request.send().await.map_err(failed)?;
         if !response.status().is_success() {
-            return Err(ChatGptError::read(response, TOKEN_LIMIT).await);
+            // Only a known code ends the sign-in. Another 401 can be a short failure.
+            let error = ChatGptError::read(response, TOKEN_LIMIT, ChatGptError::Unavailable).await;
+            let secrets = ["refresh_token", "code", "code_verifier"];
+            let secrets = form.iter().filter(|(name, _)| secrets.contains(name));
+            let secrets = secrets.map(|(_, value)| (*value).to_owned()).collect();
+            return Err(error.redacted(&Redactor::new(secrets)));
         }
         let body = response.bytes().await.map_err(failed)?;
         // The message of serde_json can quote a token.
@@ -457,6 +463,10 @@ fn fail(message: &str) -> SignInError {
     SignInError(message.into())
 }
 
+fn allows_plan(scopes: &str) -> bool {
+    scopes.split(' ').any(|scope| scope == PLAN_SCOPE)
+}
+
 fn without_plan() -> SignInError {
     fail("hearth may not use your ChatGPT plan; run sign-in again and allow it")
 }
@@ -466,10 +476,13 @@ fn random() -> String {
     URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
 }
 
-/// Waits until the browser opens the callback address.
-async fn receive(listener: TcpListener) -> Result<Callback, String> {
+/// Waits until the browser opens the callback address with this state.
+async fn receive(listener: TcpListener, state: String) -> Result<Callback, String> {
     let (sender, mut receiver) = mpsc::channel(1);
     let page = async move |Query(callback): Query<Callback>| {
+        if callback.state.as_ref() != Some(&state) {
+            return "This link is old. Open the last link that the terminal shows.";
+        }
         // Only the first answer counts.
         let _ = sender.try_send(callback);
         "hearth has the answer. Go back to the terminal."
@@ -496,18 +509,24 @@ impl From<TokenResponse> for Tokens {
 }
 
 impl ChatGptError {
-    /// Reads an answer that is a failure.
-    pub(crate) async fn read(response: Response, limit: Duration) -> Self {
+    /// Reads an answer that is a failure. `unauthorized` is for a 401 without a known code.
+    /// The text can still contain a token of the request.
+    pub(crate) async fn read(
+        response: Response,
+        limit: Duration,
+        unauthorized: fn(String) -> Self,
+    ) -> Self {
         let status = response.status().as_u16();
         let request_id = request_id(&response);
         // Some failures have no JSON. Then the status must do.
         let body = timeout(limit, response.json()).await;
         let body: Value = body.ok().and_then(Result::ok).unwrap_or_default();
         let text = format!("Error code: {status}");
-        Self::new(status, text, &body, request_id.as_deref())
+        Self::new(status, text, &body, request_id.as_deref(), unauthorized)
     }
 
-    /// Reads a failure inside a reply, which has no status of its own.
+    /// Reads a failure inside a reply, which has no status of its own. The text can still
+    /// contain a token of the request.
     pub(crate) fn inside_reply(error: &Value, request_id: Option<&str>) -> Self {
         let status = match error_code(error) {
             Some("subscription_sharing_unsupported_capability") => 400,
@@ -521,21 +540,40 @@ impl ChatGptError {
             _ => 500,
         };
         let text = "error during the reply".to_owned();
-        Self::new(status, text, error, request_id)
+        Self::new(status, text, error, request_id, Self::SignInEnded)
     }
 
-    /// Adds only codes to the text. The message of OpenAI could contain a token.
-    fn new(status: u16, mut text: String, body: &Value, request_id: Option<&str>) -> Self {
+    /// The error without these secrets.
+    fn redacted(self, redactor: &Redactor) -> Self {
+        match self {
+            Self::AllowanceUsedUp(text) => Self::AllowanceUsedUp(redactor.redact(&text)),
+            Self::SignInEnded(text) => Self::SignInEnded(redactor.redact(&text)),
+            Self::Refused(text) => Self::Refused(redactor.redact(&text)),
+            Self::Unavailable(text) => Self::Unavailable(redactor.redact(&text)),
+        }
+    }
+
+    fn new(
+        status: u16,
+        mut text: String,
+        body: &Value,
+        request_id: Option<&str>,
+        unauthorized: fn(String) -> Self,
+    ) -> Self {
         let code = error_code(body);
         let param = body["error"]["param"].as_str();
-        for part in [code, param, request_id].into_iter().flatten() {
+        // An event has it at the top.
+        let param = param.or_else(|| body["param"].as_str());
+        // The only reason in a failure that has no code.
+        let detail = body["detail"].as_str();
+        for part in [code, param, detail, request_id].into_iter().flatten() {
             text = format!("{text} - {part}");
         }
         match (code, status) {
             (Some("subscription_sharing_usage_limit_exceeded"), _) => Self::AllowanceUsedUp(text),
             (Some("invalid_client"), _) => Self::Refused(text),
             (Some(code), _) if ENDED_CODES.contains(&code) => Self::SignInEnded(text),
-            (_, 401) => Self::SignInEnded(text),
+            (_, 401) => unauthorized(text),
             (_, 408 | 409 | 429) => Self::Unavailable(text),
             (_, 400..500) => Self::Refused(text),
             _ => Self::Unavailable(text),

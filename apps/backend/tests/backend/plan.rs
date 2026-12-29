@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::time::sleep;
 
 use crate::openai::{Computer, completed, delta, event, replying};
-use crate::support::{Client, Hearth, Request, started, streamed, unavailable, until};
+use crate::support::{Client, Hearth, Model, Request, started, streamed, unavailable, until};
 
 const LIMIT: &str = "subscription_sharing_usage_limit_exceeded";
 
@@ -192,7 +192,8 @@ async fn each_failure_of_openai_has_its_message() {
         assert_eq!(computer.openai.questions().len(), requests, "{error}");
 
         let failed = json!({"type": "response.failed", "response": body});
-        let error_event = json!({"type": "error", "code": error, "message": "secret"});
+        let error_event =
+            json!({"type": "error", "code": error, "param": "model", "message": "secret"});
         for inside in [failed, error_event] {
             answer(&computer, move |_| {
                 started(vec![delta("partial"), event(&inside)])
@@ -206,10 +207,7 @@ async fn each_failure_of_openai_has_its_message() {
         assert_eq!(details[0]["error"], detail);
         let detail = format!("error during the reply - {error} - model");
         assert_eq!(details[1]["error"], detail);
-        assert_eq!(
-            details[2]["error"],
-            format!("error during the reply - {error}")
-        );
+        assert_eq!(details[2]["error"], detail);
     }
 }
 
@@ -231,6 +229,8 @@ async fn a_failure_without_a_code_counts_by_its_status() {
         let mut client = hearth.sign_in("desk").await;
         assert_eq!(code(&mut client).await, expected, "{status}");
         assert_eq!(computer.openai.questions().len(), requests, "{status}");
+        let detail = format!("Error code: {status} - not in this region - req_1");
+        assert_eq!(hearth.log().of("llm_error")[0]["error"], detail);
     }
 }
 
@@ -322,41 +322,74 @@ async fn a_chat_that_closes_during_a_renewal_does_not_lose_the_sign_in() {
     assert!(computer.openai.questions().is_empty());
 }
 
-/// An OpenAI that shows the token in each text that it can choose freely.
+/// An OpenAI that shows the tokens in each text that hearth logs.
 #[tokio::test]
 async fn no_token_is_in_the_log_or_in_a_message() {
     let computer = Computer::signed_in().await;
     let hearth = start(&computer).await;
     let mut client = hearth.sign_in("desk").await;
     let mut shown = String::new();
-    // The first failure also causes a renewal, so the next ones have the new token.
-    for status in [401, 400, 403, 429, 500] {
+    // The first question uses two tokens, because its first failure causes a renewal.
+    answer(&computer, |_| {
+        failure(401, json!({"detail": "access-1, then access-2"}))
+    });
+    shown += &client.ask("t", "hi").await.unwrap_err().1;
+    let first = "Error code: 401 - [REDACTED], then [REDACTED] - req_1";
+    assert_eq!(hearth.log().of("llm_error")[0]["error"], first);
+
+    let echo = |request: &Request| {
+        let token = token(request);
+        json!({"message": token, "code": token, "param": token})
+    };
+    for status in [400, 403, 429, 500] {
         answer(&computer, move |request| {
-            let token = token(request);
-            let error = json!({"message": token, "code": null});
-            failure(status, json!({"error": error, "detail": token}))
-        });
-        shown += &client.ask("t", "hi").await.unwrap_err().1;
-        answer(&computer, |request| {
-            let error = json!({"message": token(request), "code": "server_error"});
-            let failed = json!({"type": "response.failed", "response": {"error": error}});
-            started(vec![event(&failed)])
-        });
-        shown += &client.ask("t", "hi").await.unwrap_err().1;
-        answer(&computer, |request| {
-            started(vec![format!("data: {}\n\n", token(request))])
+            let body = json!({"error": echo(request), "detail": token(request)});
+            failure(status, body)
         });
         shown += &client.ask("t", "hi").await.unwrap_err().1;
     }
-    let refusal = json!({"error": {"code": "refresh_token_reused", "message": "refresh-2"}});
+    for kind in ["response.failed", "response.incomplete", "error"] {
+        answer(&computer, move |request| {
+            let mut inside = echo(request);
+            inside["type"] = kind.into();
+            let details = json!({"reason": token(request)});
+            inside["response"] = json!({"error": echo(request), "incomplete_details": details});
+            started(vec![event(&inside)])
+        });
+        shown += &client.ask("t", "hi").await.unwrap_err().1;
+    }
+    let error = json!({"code": "refresh_token_reused", "param": "refresh-2"});
+    let refusal = json!({"error": error, "detail": "refresh-2"});
     computer.openai.answers().refusal = Some((401, refusal));
     answer(&computer, |_| failure(401, json!({})));
     shown += &client.ask("t", "hi").await.unwrap_err().1;
 
     assert_eq!(computer.openai.renewals().len(), 2);
-    assert_eq!(hearth.log().of("llm_error").len(), 16);
+    let details = hearth.log().of("llm_error");
+    assert_eq!(details.len(), 9);
+    for detail in details {
+        let detail = detail["error"].as_str().unwrap();
+        assert!(detail.contains("[REDACTED]"), "{detail}");
+    }
     shown += &hearth.log().text();
-    for token in ["access-", "refresh-", "Bearer"] {
+    for token in ["access-", "refresh-"] {
         assert!(!shown.contains(token), "{shown}");
     }
+}
+
+/// The user allowed the way to OpenAI, not to another computer.
+#[tokio::test]
+async fn a_question_does_not_follow_a_redirect() {
+    let computer = Computer::signed_in().await;
+    let other = Model::replying(&["from another computer"]).await;
+    let location = format!("{}/chat/completions", other.url);
+    answer(&computer, move |_| {
+        let headers = [("location", location.clone())];
+        (StatusCode::TEMPORARY_REDIRECT, headers).into_response()
+    });
+    let hearth = start(&computer).await;
+    let mut client = hearth.sign_in("desk").await;
+    assert_eq!(code(&mut client).await, "llm_unavailable");
+    assert!(other.requests().is_empty());
+    assert_eq!(hearth.log().of("llm_error")[0]["error"], "Error code: 307");
 }

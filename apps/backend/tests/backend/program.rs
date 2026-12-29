@@ -294,8 +294,15 @@ async fn the_server_starts_with_existing_files() {
     log.wait_for("reply", 1).await;
 }
 
+/// Ctrl-C sends SIGINT, and systemd sends SIGTERM.
 #[tokio::test]
-async fn ctrl_c_closes_the_chats_and_ends_with_code_0() {
+async fn ctrl_c_and_systemd_close_the_chats_and_end_with_code_0() {
+    for signal in [Signal::SIGINT, Signal::SIGTERM] {
+        stops_with(signal).await;
+    }
+}
+
+async fn stops_with(signal: Signal) {
     let model = Model::replying(&["ok"]).await;
     let folder = folder(&settings(&model.url, Path::new("."), ""));
     let config = folder.path().join("config/devices.yaml");
@@ -310,7 +317,7 @@ async fn ctrl_c_closes_the_chats_and_ends_with_code_0() {
     }
 
     let id = Pid::from_raw(child.id().unwrap().try_into().unwrap());
-    kill(id, Signal::SIGINT).unwrap();
+    kill(id, signal).unwrap();
     for client in &mut clients {
         assert_eq!(client.close_code().await, 1001);
     }

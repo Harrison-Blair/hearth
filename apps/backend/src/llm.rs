@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use hearth_config::{ConfigError, Environment};
-use reqwest::{Response, StatusCode, header::HeaderMap};
+use reqwest::{Response, StatusCode, header::HeaderMap, redirect};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
@@ -49,6 +49,15 @@ pub struct LlmError {
     pub message: &'static str,
     /// The cause, only for the log. It contains no API key and no token.
     pub detail: String,
+}
+
+impl LlmError {
+    fn redacted(self, redactor: &Redactor) -> Self {
+        Self {
+            detail: redactor.redact(&self.detail),
+            ..self
+        }
+    }
 }
 
 impl From<String> for LlmError {
@@ -146,9 +155,14 @@ impl LlmClient {
         };
         // A connection that broke while this computer slept must not be used again:
         // HTTP/2 would share it between requests, and HTTP/1 would keep it for long.
-        let http = reqwest::Client::builder()
+        let mut http = reqwest::Client::builder()
             .http1_only()
-            .pool_idle_timeout(Duration::from_secs(5))
+            .pool_idle_timeout(Duration::from_secs(5));
+        if let Api::ChatGpt { .. } = api {
+            // The user allowed only OpenAI to get the questions.
+            http = http.redirect(redirect::Policy::none());
+        }
+        let http = http
             .build()
             .map_err(|error| ConfigError::new(causes(&error)))?;
         let providers = config.providers.values();
@@ -172,26 +186,44 @@ impl LlmClient {
         stream::once(self.open(messages))
             .map_ok(|reply| {
                 stream::try_unfold(reply, |mut reply| async {
-                    let piece = reply.next_piece().await?;
+                    let piece = reply.next_piece().await;
+                    let piece = piece.map_err(|error| error.redacted(&reply.tokens))?;
                     Ok(piece.map(|piece| (piece, reply)))
                 })
             })
             .try_flatten()
-            .map(|piece| {
-                piece.map_err(|error: LlmError| LlmError {
-                    detail: self.redactor.redact(&error.detail),
-                    ..error
-                })
-            })
+            .map(|piece| piece.map_err(|error: LlmError| error.redacted(&self.redactor)))
+    }
+
+    async fn open(&self, messages: Vec<ChatMessage>) -> Result<Reply, LlmError> {
+        let mut tokens = Vec::new();
+        let response = self.request(messages, &mut tokens).await;
+        let tokens = Redactor::new(tokens);
+        match response {
+            Ok(response) => {
+                let is_chatgpt = matches!(self.api, Api::ChatGpt { .. });
+                Ok(Reply::new(response, self.timeout, is_chatgpt, tokens))
+            }
+            Err(error) => Err(error.redacted(&tokens)),
+        }
     }
 
     /// Sends the request until a reply starts. A started reply is never asked for
-    /// again, because that could cost twice.
-    async fn open(&self, messages: Vec<ChatMessage>) -> Result<Reply, LlmError> {
+    /// again, because that could cost twice. `tokens` gets the ChatGPT tokens that
+    /// this uses.
+    async fn request(
+        &self,
+        messages: Vec<ChatMessage>,
+        tokens: &mut Vec<String>,
+    ) -> Result<Response, LlmError> {
         let body = self.body(messages);
         let mut key = match &self.api {
             Api::Compatible { key } => key.clone(),
-            Api::ChatGpt { chatgpt, .. } => Some(chatgpt.access_token().await?),
+            Api::ChatGpt { chatgpt, .. } => {
+                let token = chatgpt.access_token().await?;
+                tokens.push(token.clone());
+                Some(token)
+            }
         };
         let mut renewed = false;
         let mut retries = 0;
@@ -199,29 +231,39 @@ impl LlmClient {
             let result = self.send(&body, key.as_deref()).await;
             let backoff = FIRST_BACKOFF * 2_u32.pow(retries);
             let backoff = backoff.mul_f64(1.0 - 0.25 * rand::random::<f64>());
-            let (error, wait) = match result {
-                Ok(response) if response.status().is_success() => {
-                    let is_chatgpt = matches!(self.api, Api::ChatGpt { .. });
-                    return Ok(Reply::new(response, self.timeout, is_chatgpt));
-                }
-                Ok(response) => {
-                    let wait = retry_wait(response.status(), response.headers(), backoff);
-                    (self.status_error(response).await, wait)
-                }
-                Err(detail) => (detail.into(), Some(backoff)),
+            let wait = match &result {
+                Ok(response) if response.status().is_success() => return Ok(result?),
+                Ok(response) => retry_wait(response.status(), response.headers(), backoff),
+                Err(_) => Some(backoff),
+            };
+            let wait = wait.filter(|_| retries < MAX_RETRIES);
+            if let Some(wait) = wait
+                && let Api::Compatible { .. } = self.api
+            {
+                // The body can take long, and nothing in it changes the next step.
+                drop(result);
+                sleep(wait).await;
+                retries += 1;
+                continue;
+            }
+            let error = match result {
+                Ok(response) => self.status_error(response).await,
+                Err(detail) => detail.into(),
             };
             if let Api::ChatGpt { chatgpt, .. } = &self.api
                 && error.code == SIGN_IN_ENDED
                 && !renewed
                 && let Some(old) = key
             {
-                key = Some(chatgpt.renew(old).await?);
+                let token = chatgpt.renew(old).await?;
+                tokens.push(token.clone());
+                key = Some(token);
                 renewed = true;
                 continue;
             }
             match wait {
                 // OpenAI reports a used-up allowance like a server that is only busy.
-                Some(wait) if retries < MAX_RETRIES && error.code != ALLOWANCE_USED_UP => {
+                Some(wait) if error.code != ALLOWANCE_USED_UP => {
                     sleep(wait).await;
                     retries += 1;
                 }
@@ -259,7 +301,8 @@ impl LlmClient {
 
     async fn status_error(&self, response: Response) -> LlmError {
         if let Api::ChatGpt { .. } = self.api {
-            return ChatGptError::read(response, self.timeout).await.into();
+            let error = ChatGptError::read(response, self.timeout, ChatGptError::SignInEnded);
+            return error.await.into();
         }
         let error = format!("Error code: {}", response.status().as_u16());
         let body: Value = match timeout(self.timeout, response.json()).await {
@@ -304,6 +347,8 @@ struct Reply {
     timeout: Duration,
     /// Whether the events are those of Responses and not of Chat Completions.
     is_chatgpt: bool,
+    /// Removes the ChatGPT tokens of the request from an error.
+    tokens: Redactor,
     /// Received bytes that are not yet a full line.
     buffer: Vec<u8>,
     /// The `data` lines of the event that is not yet complete.
@@ -330,11 +375,12 @@ struct Delta {
 }
 
 impl Reply {
-    fn new(response: Response, timeout: Duration, is_chatgpt: bool) -> Self {
+    fn new(response: Response, timeout: Duration, is_chatgpt: bool, tokens: Redactor) -> Self {
         Self {
             response,
             timeout,
             is_chatgpt,
+            tokens,
             buffer: Vec::new(),
             data: Vec::new(),
             finished: false,

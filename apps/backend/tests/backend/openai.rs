@@ -145,7 +145,7 @@ impl OpenAi {
     }
 
     /// Opens the link, approves it, and goes to the callback address.
-    async fn browse(self, link: Url) {
+    pub async fn browse(self, link: Url) {
         let link: Fields = link.query_pairs().into_owned().collect();
         self.records().links.push(link.clone());
         let mut callback: Fields = [("code", "code-1"), ("client_id", ISSUED)]
