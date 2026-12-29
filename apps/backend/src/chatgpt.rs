@@ -543,9 +543,12 @@ impl ChatGptError {
     }
 }
 
-/// OpenAI can find a request by this.
+/// OpenAI can find a request by this. The name of the header depends on the address.
 pub(crate) fn request_id(response: &Response) -> Option<String> {
-    let id = response.headers().get("x-request-id")?;
+    let names = ["x-oai-request-id", "openai-request-id", "x-request-id"];
+    let id = names
+        .iter()
+        .find_map(|name| response.headers().get(*name))?;
     Some(id.to_str().ok()?.to_owned())
 }
 

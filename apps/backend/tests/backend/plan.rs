@@ -40,7 +40,7 @@ fn answer(computer: &Computer, reply: impl Fn(&Request) -> Response + Send + 'st
 
 /// A failure before the reply, which asks for a short wait.
 fn failure(status: u16, body: Value) -> Response {
-    let headers = [("x-request-id", "req_1"), ("retry-after-ms", "1")];
+    let headers = [("x-oai-request-id", "req_1"), ("retry-after-ms", "1")];
     (StatusCode::from_u16(status).unwrap(), headers, Json(body)).into_response()
 }
 
