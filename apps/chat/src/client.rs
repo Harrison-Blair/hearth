@@ -5,6 +5,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use hearth_config::parse_url;
 use hearth_protocol::{ClientMessage, DecodeError, PROTOCOL_VERSION, ServerMessage};
 use thiserror::Error;
 use tokio::net::TcpStream;
@@ -15,7 +16,6 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{self, Bytes, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config};
-use url::Url;
 use uuid::Uuid;
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -26,7 +26,7 @@ const MAX_MESSAGE_SIZE: usize = 1 << 20;
 
 #[derive(Debug, Error)]
 pub enum ChatError {
-    #[error("the server address is not a valid URL")]
+    #[error("the server address must be a ws(s) URL with a host")]
     InvalidUrl,
     #[error("cannot connect to the server: {0}")]
     Connect(#[from] tungstenite::Error),
@@ -71,7 +71,7 @@ impl ChatClient {
     /// Opens the connection and signs in. The server does not confirm the sign-in:
     /// after a wrong token, the next [`ask`](Self::ask) gives [`ChatError::Closed`].
     pub async fn connect(url: &str, device_id: &str, token: &str) -> Result<Self, ChatError> {
-        let url = Url::parse(url).map_err(|_| ChatError::InvalidUrl)?;
+        let url = parse_url(url, &["ws", "wss"]).ok_or(ChatError::InvalidUrl)?;
         let config = WebSocketConfig::default()
             .max_message_size(Some(MAX_MESSAGE_SIZE))
             .max_frame_size(Some(MAX_MESSAGE_SIZE));

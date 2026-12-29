@@ -167,6 +167,15 @@ async fn a_connection_without_a_handshake_ends_after_10_seconds() {
 }
 
 #[tokio::test]
+async fn an_ipv6_address_does_not_accept_ipv4() {
+    let model = Model::replying(&["ok"]).await;
+    let hearth = Hearth::with_settings(&model, "server: {host: '::', port: 0}\n").await;
+    let port = hearth.server.address().port();
+    assert!(TcpStream::connect(("::1", port)).await.is_ok());
+    assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
+}
+
+#[tokio::test]
 async fn a_stop_ends_each_connection_with_code_1001() {
     let hearth = Hearth::start(&Model::replying(&["ok"]).await).await;
     let mut desk = hearth.sign_in("desk").await;

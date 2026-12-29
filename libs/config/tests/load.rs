@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use hearth_config::{ConfigError, Environment, load};
+use hearth_config::{ConfigError, Environment, load, parse_url};
 use serde::{Deserialize, Deserializer, de::Error};
 use tempfile::TempDir;
 
@@ -199,6 +199,31 @@ fn unknown_names_are_errors() {
     );
 }
 
+/// After a forgotten space, YAML reads `name:value` as a name.
+#[test]
+fn an_impossible_name_is_not_shown() {
+    let cases = [
+        (
+            "providers: {local: {base_url: 'http://h', api_key:sk-secret}}",
+            "providers.local.<invalid name>: unknown setting",
+        ),
+        (
+            "{providers: {}, token:sk-secret}",
+            "<invalid name>: unknown setting",
+        ),
+        (
+            "providers: {local:sk-secret}",
+            "providers.<invalid name>: expected a group of settings",
+        ),
+    ];
+    for (yaml, problem) in cases {
+        assert_eq!(
+            error(yaml, &[]),
+            format!("invalid config backend.yaml: {problem}")
+        );
+    }
+}
+
 #[test]
 fn variables_of_other_programs_are_ignored() {
     let files = Files::new(YAML, "HEARTH_CHAT__TOKEN=t\nOPENROUTER_API_KEY=k\n");
@@ -296,8 +321,61 @@ fn one_variable_cannot_replace_a_whole_group() {
         ("HEARTH_SERVER__PORT", "2"),
     ];
     let expected = "invalid config backend.yaml: server: expected a group of settings";
-    assert_eq!(error(YAML, &process), expected);
+    assert_eq!(error(YAML, &process[..1]), expected);
     assert_eq!(error(YAML, &[process[1], process[0]]), expected);
+    let message = error(YAML, &process);
+    assert!(
+        message.contains(": server: this is not a group"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_variable_cannot_go_deeper_than_a_setting() {
+    let absent = "providers: {}\n";
+    for (name, setting) in [
+        ("HEARTH_SERVER__HOST__", "server.host"),
+        ("HEARTH_SERVER__HOST__IP", "server.host"),
+        ("HEARTH_SERVER__PORT__X", "server.port"),
+        ("HEARTH_TOKEN__X", "token"),
+    ] {
+        for yaml in [YAML, absent] {
+            let message = error(yaml, &[(name, "127.0.0.2")]);
+            let start = format!("invalid config backend.yaml: {setting}: ");
+            assert!(message.starts_with(&start), "{name}: {message}");
+        }
+    }
+}
+
+#[test]
+fn a_url_needs_a_host() {
+    let read = |text| parse_url(text, &["ws", "wss"]).map(String::from);
+    for (text, url) in [
+        ("ws://desk:8765", "ws://desk:8765/"),
+        ("WSS://desk/chat", "wss://desk/chat"),
+        ("ws://name:password@[::1]:1/", "ws://name:password@[::1]:1/"),
+    ] {
+        assert_eq!(read(text).as_deref(), Some(url));
+    }
+    for text in [
+        "ws:///desk/chat",
+        "ws:////desk",
+        "ws:/desk",
+        "ws:desk",
+        r"ws:\\desk",
+        r"ws://\desk",
+        "ws:desk/a://b",
+        "ws://:80/desk",
+        "ws://name@/desk",
+        "ws://?desk",
+        "ws://",
+        "ws://my desk",
+        " ws://desk",
+        "http://desk",
+        "desk",
+    ] {
+        assert_eq!(read(text), None, "{text}");
+    }
 }
 
 #[test]

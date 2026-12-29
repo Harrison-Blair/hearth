@@ -2,9 +2,8 @@
 
 use std::path::Path;
 
-use hearth_config::{ConfigError, Environment};
+use hearth_config::{ConfigError, Environment, parse_url};
 use serde::{Deserialize, Deserializer, de::Error};
-use url::Url;
 
 /// The settings file. `HEARTH_CHAT__*` variables override it.
 ///
@@ -27,11 +26,8 @@ impl ChatConfig {
 
 fn web_socket_url<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     let value = String::deserialize(deserializer)?;
-    let valid = Url::parse(&value).is_ok_and(|url| matches!(url.scheme(), "ws" | "wss"))
-        && !value.contains(char::is_whitespace);
-    if valid {
-        Ok(value)
-    } else {
-        Err(D::Error::custom("must be a ws(s) URL with a host"))
+    match parse_url(&value, &["ws", "wss"]) {
+        Some(_) => Ok(value),
+        None => Err(D::Error::custom("must be a ws(s) URL with a host")),
     }
 }

@@ -66,3 +66,31 @@ impl History {
         self.turns.drain(..excess);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No caller can see this, but a server runs for months.
+    #[test]
+    fn turns_that_no_message_can_use_are_not_kept() {
+        let now = "2025-01-01T12:00:00Z".parse().unwrap();
+        let mut history = History::new(&HistoryConfig {
+            window_minutes: 10.try_into().unwrap(),
+            max_turns: 3.try_into().unwrap(),
+        });
+        for number in 0..100 {
+            let turn = Turn {
+                device_id: "A".into(),
+                user_text: format!("turn {number}"),
+                reply_text: "ok".into(),
+                started_at: now,
+            };
+            history.add(now, turn);
+        }
+        assert_eq!(history.turns.len(), 3);
+
+        history.messages(now + TimeDelta::minutes(30), "B", "now");
+        assert_eq!(history.turns.len(), 0);
+    }
+}

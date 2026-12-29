@@ -5,7 +5,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use hearth_config::{ConfigError, Environment};
+use hearth_config::{ConfigError, Environment, parse_url};
 use serde::{Deserialize, Deserializer, de::Error};
 use url::Url;
 
@@ -124,8 +124,11 @@ impl BackendConfig {
         let Some(variable) = &self.providers[provider].api_key_env else {
             return Ok(None);
         };
+        // The provider ignores spaces around the key. With them, the redaction would not
+        // find the key in an error of the provider.
+        let key = environment.get(variable).map(str::trim);
         // The setting can hold the key itself by mistake, so do not show it.
-        environment.get(variable).map(Some).ok_or_else(|| {
+        key.filter(|key| !key.is_empty()).map(Some).ok_or_else(|| {
             ConfigError::new(format!(
                 "providers.{provider}.api_key_env names a variable that is not set \
                  in the environment or .env"
@@ -161,10 +164,8 @@ fn check(config: &BackendConfig) -> Result<(), String> {
 
 fn http_url<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Url, D::Error> {
     let text = String::deserialize(deserializer)?;
-    let url = Url::parse(&text).ok().filter(|url| {
-        matches!(url.scheme(), "http" | "https") && !text.contains(char::is_whitespace)
-    });
-    url.ok_or_else(|| D::Error::custom("must be an http(s) URL with a host"))
+    parse_url(&text, &["http", "https"])
+        .ok_or_else(|| D::Error::custom("must be an http(s) URL with a host"))
 }
 
 fn seconds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {

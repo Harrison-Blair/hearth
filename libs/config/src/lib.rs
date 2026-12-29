@@ -13,6 +13,7 @@ use std::{fmt, fs, io};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use serde_saphyr::DuplicateKeyPolicy;
+use url::Url;
 
 use settings::{Override, Setting};
 
@@ -126,6 +127,20 @@ impl Environment {
 fn last<'a>(variables: &'a [(String, String)], name: &str) -> Option<&'a str> {
     let found = variables.iter().rev().find(|(other, _)| other == name);
     found.map(|(_, value)| value.as_str())
+}
+
+/// Reads a URL with one of these schemes and a host.
+///
+/// The parser repairs `ws:///chat` to `ws://chat`. A forgotten host would send the
+/// token or the key to another computer, so this also checks the text itself.
+pub fn parse_url(text: &str, schemes: &[&str]) -> Option<Url> {
+    let url = Url::parse(text).ok()?;
+    let (scheme, rest) = text.split_once("://")?;
+    let valid = schemes.contains(&url.scheme())
+        && scheme.eq_ignore_ascii_case(url.scheme())
+        && !rest.starts_with(['/', '\\'])
+        && !text.contains(char::is_whitespace);
+    valid.then_some(url)
 }
 
 /// Loads the settings of one program.

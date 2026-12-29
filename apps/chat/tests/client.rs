@@ -32,6 +32,22 @@ async fn close_code(client: &mut ChatClient) -> Option<u16> {
 }
 
 #[tokio::test]
+async fn an_address_without_a_host_is_an_error() {
+    let (_listener, url) = listen().await;
+    // The URL parser would take the first part of the path as the host.
+    let url = url.replace("ws://", "ws:///");
+
+    let result = timeout(
+        Duration::from_secs(2),
+        ChatClient::connect(&url, "desk", "token"),
+    )
+    .await;
+
+    let error = result.expect("the client connected").err().unwrap();
+    assert!(matches!(error, ChatError::InvalidUrl), "{error:?}");
+}
+
+#[tokio::test]
 async fn ask_returns_safe_error_with_partial_text() {
     let (mut client, mut peer) = pair().await;
     let mut pieces = Vec::new();

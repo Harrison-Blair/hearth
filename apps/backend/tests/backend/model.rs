@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use futures_util::TryStreamExt;
 use hearth_backend::llm::{ChatMessage, LlmClient, LlmError};
+use hearth_config::Environment;
 use serde_json::json;
 use tokio::time::timeout;
 
@@ -20,6 +21,10 @@ async fn ask(url: &str) -> Result<String, LlmError> {
     let yaml = settings(url, folder.path(), "llm: {timeout_s: 1}\n");
     let (config, environment) = load(&yaml, folder.path());
     let client = LlmClient::new(&config, "fast", &environment).unwrap();
+    ask_client(&client).await
+}
+
+async fn ask_client(client: &LlmClient) -> Result<String, LlmError> {
     let messages = vec![ChatMessage::user("desk", "hi")];
     client.stream(messages).try_collect().await
 }
@@ -71,15 +76,35 @@ async fn a_failure_gives_a_safe_error_and_the_next_turn_works() {
     assert!(errors[0].get("traceback").is_none());
 }
 
-#[tokio::test]
-async fn an_error_never_shows_the_api_key() {
-    let model = Model::start(|request| async move {
+/// A model that shows the header with the key in its error.
+async fn refusing_model() -> Model {
+    Model::start(|request| async move {
         let header = request.headers["authorization"].to_str().unwrap();
         let message = format!("invalid authorization header: {header}");
         let body = json!({"error": {"message": message}});
         (StatusCode::UNAUTHORIZED, Json(body)).into_response()
     })
-    .await;
+    .await
+}
+
+#[tokio::test]
+async fn spaces_around_the_api_key_do_not_count() {
+    let model = refusing_model().await;
+    let folder = tempfile::tempdir().unwrap();
+    let (config, _) = load(&settings(&model.url, folder.path(), ""), folder.path());
+    let variables = [("STUB_KEY", format!(" {KEY}\t "))];
+    let environment = Environment::with_variables(variables, &folder.path().join(".env")).unwrap();
+    let client = LlmClient::new(&config, "fast", &environment).unwrap();
+    let error = ask_client(&client).await.unwrap_err();
+    assert_eq!(
+        error.detail,
+        "Error code: 401 - invalid authorization header: Bearer [REDACTED]"
+    );
+}
+
+#[tokio::test]
+async fn an_error_never_shows_the_api_key() {
+    let model = refusing_model().await;
     let hearth = Hearth::start(&model).await;
     let mut client = hearth.sign_in("desk").await;
     assert_eq!(client.ask("t1", "hi").await, Err(unavailable()));
@@ -151,15 +176,23 @@ async fn other_failures_are_not_tried_again() {
     }
 }
 
-#[tokio::test]
+/// The clock of this test jumps to the next timer when nothing else is left to do.
+#[tokio::test(start_paused = true)]
 async fn the_wait_is_as_long_as_the_model_asks() {
-    let (result, _, elapsed) = ask_after(429, &[("retry-after-ms", "20")]).await;
-    assert_eq!(result.unwrap(), "recovered");
-    assert!(elapsed < Duration::from_millis(375), "{elapsed:?}");
-
-    let (result, _, elapsed) = ask_after(503, &[("retry-after", "1.5")]).await;
-    assert_eq!(result.unwrap(), "recovered");
-    assert!(elapsed >= Duration::from_secs(3), "{elapsed:?}");
+    let cases: [(&[_], _); 3] = [
+        (&[("retry-after-ms", "20")], Duration::from_millis(20)),
+        (&[("retry-after", "1.5")], Duration::from_millis(1500)),
+        (&[("retry-after", "120")], Duration::from_secs(120)),
+    ];
+    for (headers, wait) in cases {
+        let start = tokio::time::Instant::now();
+        let (result, ..) = ask_after(429, headers).await;
+        let elapsed = start.elapsed();
+        assert_eq!(result.unwrap(), "recovered");
+        // A timer has steps of 1 ms.
+        let expected = 2 * wait..2 * wait + Duration::from_millis(10);
+        assert!(expected.contains(&elapsed), "{elapsed:?} for {wait:?}");
+    }
 }
 
 #[tokio::test]
@@ -167,11 +200,6 @@ async fn a_wait_of_more_than_120_seconds_is_the_error() {
     let (result, requests, _) = ask_after(429, &[("retry-after", "121")]).await;
     assert_eq!(result.unwrap_err().detail, "Error code: 429");
     assert_eq!(requests, 1);
-    let long = timeout(
-        Duration::from_secs(2),
-        ask_after(429, &[("retry-after", "120")]),
-    );
-    assert!(long.await.is_err(), "the server did not wait");
 }
 
 #[tokio::test]

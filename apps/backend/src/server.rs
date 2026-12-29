@@ -14,8 +14,9 @@ use hearth_protocol::{
     CLOSE_BAD_MESSAGE, CLOSE_UNAUTHORIZED, ClientMessage, DecodeError, PROTOCOL_VERSION,
     REASON_AUTHENTICATION_FAILED, REASON_EXPECTED_HELLO, REASON_UNSUPPORTED_VERSION, ServerMessage,
 };
+use socket2::SockRef;
 use tokio::io::AsyncWriteExt;
-use tokio::net::{TcpListener, TcpStream, lookup_host};
+use tokio::net::{TcpListener, TcpSocket, TcpStream, lookup_host};
 use tokio::select;
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tokio::time::{Instant, interval_at, sleep, timeout};
@@ -103,7 +104,7 @@ async fn listen(config: &ServerConfig) -> io::Result<Vec<TcpListener>> {
     let mut listeners = Vec::new();
     let mut unavailable = None;
     for address in addresses.collect::<BTreeSet<_>>() {
-        match TcpListener::bind(address).await {
+        match bind(address) {
             Ok(listener) => listeners.push(listener),
             // The name can have an IPv6 address on a computer without IPv6.
             Err(error) if error.kind() == io::ErrorKind::AddrNotAvailable => {
@@ -116,6 +117,21 @@ async fn listen(config: &ServerConfig) -> io::Result<Vec<TcpListener>> {
         Some(error) if listeners.is_empty() => Err(failed(error)),
         _ => Ok(listeners),
     }
+}
+
+fn bind(address: SocketAddr) -> io::Result<TcpListener> {
+    let socket = if address.is_ipv6() {
+        let socket = TcpSocket::new_v6()?;
+        // Without this, the address `::` also accepts IPv4.
+        SockRef::from(&socket).set_only_v6(true)?;
+        socket
+    } else {
+        TcpSocket::new_v4()?
+    };
+    // A restart does not have to wait for the old connections.
+    socket.set_reuseaddr(true)?;
+    socket.bind(address)?;
+    socket.listen(1024)
 }
 
 async fn accept(listener: TcpListener, assistant: Arc<Assistant>, tasks: TaskTracker) {
@@ -339,18 +355,19 @@ impl Assistant {
         if client.send(done).await.is_err() {
             return;
         }
+        let turn = Turn {
+            device_id: device_id.to_owned(),
+            user_text: text,
+            reply_text: reply.clone(),
+            started_at,
+        };
+        // Before the log, because the next question can come during a slow write.
+        self.history.lock().unwrap().add(Utc::now(), turn);
         let _ = self.log(Event::Reply {
             device_id,
             turn_id: &turn_id,
             text: &reply,
         });
-        let turn = Turn {
-            device_id: device_id.to_owned(),
-            user_text: text,
-            reply_text: reply,
-            started_at,
-        };
-        self.history.lock().unwrap().add(Utc::now(), turn);
     }
 
     /// Writes to the event log. A failure ends the connection, except during a turn.

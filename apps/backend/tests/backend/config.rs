@@ -108,6 +108,7 @@ fn a_provider_needs_an_http_url() {
         "ftp://example.com/v1",
         "example.com/v1",
         "http://",
+        "http:///127.0.0.1:11434/v1",
         "http://x:99999/v1",
         "http://x/a b",
         " http://x/v1",

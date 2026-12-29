@@ -600,6 +600,7 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "sha2",
+ "socket2",
  "subtle",
  "tempfile",
  "thiserror",
@@ -625,7 +626,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
- "url",
  "uuid",
 ]
 
@@ -637,6 +637,7 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "tempfile",
+ "url",
 ]
 
 [[package]]

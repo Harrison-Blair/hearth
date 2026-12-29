@@ -40,19 +40,22 @@ impl From<Value> for Setting {
     }
 }
 
-/// Puts text at a path. A value that is not a group stays and becomes an error
-/// when the target expects a group there.
-fn replace(target: &mut Value, path: &[String], text: String) {
+/// Puts text at a path. A value on the way that is not a group is an error.
+fn replace(target: &mut Value, path: &[String], text: String) -> Result<(), Problem> {
     let Some((name, path)) = path.split_first() else {
         *target = Value::String(text);
-        return;
+        return Ok(());
     };
     if target.is_null() {
         *target = Value::Object(Map::new());
     }
-    if let Value::Object(settings) = target {
-        replace(settings.entry(name).or_insert(Value::Null), path, text);
-    }
+    let Value::Object(settings) = target else {
+        return Err(Problem::new(
+            "this is not a group of settings, but a variable sets a part of it",
+        ));
+    };
+    replace(settings.entry(name).or_insert(Value::Null), path, text)
+        .map_err(|problem| problem.inside(name))
 }
 
 /// Reads numbers and booleans from a typed value or from text.
@@ -102,7 +105,7 @@ impl<'de> Deserializer<'de> for Setting {
     ) -> Result<V::Value, Problem> {
         for (path, text) in std::mem::take(&mut self.overrides) {
             if fields.contains(&path[0].as_str()) {
-                replace(&mut self.value, &path, text);
+                replace(&mut self.value, &path, text)?;
             }
         }
         let settings = self.into_map()?;
@@ -206,7 +209,15 @@ impl Problem {
         }
     }
 
+    /// Puts the name of a setting or a group in front. After a forgotten space, as in
+    /// `{token:secret}`, the name contains the value, so only a possible name is shown.
     fn inside(mut self, group: &str) -> Self {
+        let possible = |byte: u8| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-');
+        let group = if !group.is_empty() && group.bytes().all(possible) {
+            group
+        } else {
+            "<invalid name>"
+        };
         self.setting = if self.setting.is_empty() {
             group.to_owned()
         } else {

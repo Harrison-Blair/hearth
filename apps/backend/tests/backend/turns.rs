@@ -82,6 +82,20 @@ async fn a_device_gets_the_turns_of_another_device() {
     );
 }
 
+/// The log of a long reply takes some time. With several threads, the next question can
+/// come before its end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_is_in_the_memory_before_it_is_in_the_log() {
+    let model = Model::start(|_| async { reply(&["\n".repeat(400_000).as_str()]) }).await;
+    let hearth = Hearth::start(&model).await;
+    let mut kitchen = hearth.sign_in("A").await;
+    let mut desk = hearth.sign_in("B").await;
+    hearth.log().wait_for("connected", 2).await;
+    kitchen.ask("a-1", "a long story").await.unwrap();
+    desk.ask("b-1", "what did A say?").await.unwrap();
+    assert_eq!(model.requests()[1]["messages"].as_array().unwrap().len(), 3);
+}
+
 #[tokio::test]
 async fn turns_do_not_wait_for_each_other() {
     let release = Arc::new(Notify::new());

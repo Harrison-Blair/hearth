@@ -67,6 +67,7 @@ fn invalid_backend_url_is_rejected() {
         "ws://",
         "ws://host:99999",
         "ws://my host",
+        "ws:///host/chat",
     ] {
         let from_file = error(&format!(
             "backend_url: {url}\ndevice_id: desk\ntoken: token\n"
