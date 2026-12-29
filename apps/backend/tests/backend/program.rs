@@ -184,10 +184,16 @@ async fn a_port_in_use_is_an_error() {
 
 #[tokio::test]
 async fn an_address_of_another_computer_is_an_error() {
-    // This address is only for documentation, so no computer has it.
-    let text = listen_error("192.0.2.1", 0).await;
-    let start = "hearth-backend: cannot listen on 192.0.2.1:0: ";
-    assert!(text.starts_with(start), "{text}");
+    // These addresses are only for documentation, so no computer has them.
+    for (host, address) in [
+        ("192.0.2.1", "192.0.2.1:0"),
+        // The error shows the address, not the text of the setting.
+        ("'2001:db8:0:0:0:0:0:1'", "[2001:db8::1]:0"),
+    ] {
+        let text = listen_error(host, 0).await;
+        let start = format!("hearth-backend: cannot listen on {address}: ");
+        assert!(text.starts_with(&start), "{text}");
+    }
 }
 
 #[tokio::test]
