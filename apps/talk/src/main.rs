@@ -54,6 +54,8 @@ fn talk(
             break;
         }
         let clip = recording.stop()?;
+        // Without the microphone, a sound server goes on with the sound of an output.
+        Microphone::find()?;
         let text = recognizer.text(&clip);
         if text.is_empty() {
             println!("I heard no words.");

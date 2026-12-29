@@ -242,6 +242,34 @@ async fn ctrl_c_drops_the_recording() {
     assert!(kept(folder.path()).is_empty());
 }
 
+#[tokio::test]
+#[ignore = "needs the speech model"]
+async fn a_microphone_that_goes_away_drops_the_recording() {
+    let (listener, url) = listen().await;
+    let folder = folder(&url, "token");
+    let folder = folder.path();
+    let sound = to_48_khz_stereo(&test_clip());
+    let microphone = Microphone::new(folder, &sound);
+    let mut command = command();
+    microphone.connect(&mut command, folder);
+    let mut talk = start(&mut command);
+    let peer = Peer::accept(&listener).await;
+    see(&mut talk, START).await;
+    press_enter(&mut talk).await;
+    see(&mut talk, RECORDING).await;
+    microphone.wait();
+
+    let none = folder.join("none.conf");
+    fs::write(&none, "").unwrap();
+    fs::rename(none, folder.join("alsa.conf")).unwrap();
+    press_enter(&mut talk).await;
+
+    let ((code, errors), ()) = tokio::join!(leave(talk), hear_nothing(peer));
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(errors.contains("cannot use the microphone"), "{errors}");
+    assert!(kept(folder).is_empty());
+}
+
 /// Runs the program with these settings of ALSA until it fails. Gives its last error.
 async fn fail(alsa: &str) -> String {
     let folder = folder("ws://127.0.0.1:9", "token");
