@@ -3,6 +3,7 @@ name = "hearth-config"
 description = "Settings loader for the hearth programs"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

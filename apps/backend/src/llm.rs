@@ -293,7 +293,7 @@ fn error_message(error: &Value) -> Option<&str> {
 }
 
 /// The message of an error and of each cause below it.
-fn causes(error: &dyn std::error::Error) -> String {
+pub(crate) fn causes(error: &dyn std::error::Error) -> String {
     let mut text = error.to_string();
     let mut cause = error.source();
     while let Some(error) = cause {

@@ -3,6 +3,7 @@ name = "hearth-tests"
 description = "Tests that need more than one hearth program"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [[test]]

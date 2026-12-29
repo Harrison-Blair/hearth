@@ -1,6 +1,7 @@
 //! The program `hearth-backend` as USER starts it.
 
-use std::fs;
+use std::fs::{self, Permissions};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Output, Stdio};
 use std::time::Duration;
@@ -10,7 +11,8 @@ use nix::unistd::Pid;
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
+use url::Url;
 
 use crate::devices::PYTHON_FILE;
 use crate::support::{Client, Log, Model, settings};
@@ -262,5 +264,48 @@ async fn ctrl_c_closes_the_chats_and_ends_with_code_0() {
     assert_eq!(
         Log(folder.path().join("events")).of("disconnected").len(),
         2
+    );
+}
+
+/// The user refuses in the browser, so the program asks OpenAI for nothing.
+#[tokio::test]
+async fn sign_in_shows_the_link_and_opens_the_browser() {
+    let folder = tempfile::tempdir().unwrap();
+    let browser = folder.path().join("xdg-open");
+    fs::write(&browser, "#!/bin/sh\necho \"$1\" > opened\n").unwrap();
+    fs::set_permissions(&browser, Permissions::from_mode(0o755)).unwrap();
+    let mut command = program(folder.path(), &["sign-in"]);
+    command.env("PATH", folder.path());
+    let mut child = command.spawn().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    for expected in [
+        "Your questions and the recent conversation will go to OpenAI.",
+        "Open this link to continue with ChatGPT:",
+    ] {
+        assert_eq!(lines.next_line().await.unwrap().unwrap(), expected);
+    }
+    let link = lines.next_line().await.unwrap().unwrap();
+    let start = "https://auth.openai.com/api/accounts/authorize?";
+    assert!(link.starts_with(start), "{link}");
+    let opened = folder.path().join("opened");
+    let there = async {
+        while fs::read_to_string(&opened).unwrap_or_default() != format!("{link}\n") {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(Duration::from_secs(10), there).await.unwrap();
+
+    let link = Url::parse(&link).unwrap();
+    let value = |name| link.query_pairs().find(|pair| pair.0 == name).unwrap().1;
+    let callback = value("redirect_uri");
+    assert_eq!(callback, "http://127.0.0.1:8766/auth/callback");
+    let answer = [("error", "access_denied"), ("state", &value("state"))];
+    let answer = Url::parse_with_params(&callback, answer).unwrap();
+    reqwest::get(answer).await.unwrap();
+    let output = child.wait_with_output().await.unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        errors(&output),
+        "hearth-backend: hearth may not use your ChatGPT plan; run sign-in again and allow it\n"
     );
 }

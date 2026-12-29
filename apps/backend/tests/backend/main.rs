@@ -1,7 +1,9 @@
 //! The server from the outside: a real WebSocket and a fake model.
 
+mod openai;
 mod support;
 
+mod chatgpt;
 mod config;
 mod connections;
 mod devices;

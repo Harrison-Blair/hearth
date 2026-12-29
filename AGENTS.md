@@ -33,8 +33,26 @@ cargo test --locked
 LLM API keys live only in environment variables or `.env`. YAML names the
 environment variable with `api_key_env`; it never holds the key. Device tokens
 live in `config/chat.yaml` or `HEARTH_CHAT__TOKEN`, and `config/devices.yaml`
-stores only their SHA-256 hashes. `config/backend.yaml`, `config/chat.yaml`,
-`config/devices.yaml`, `.env`, and `data/` are gitignored.
+stores only their SHA-256 hashes. The sign-in with ChatGPT lives in
+`config/chatgpt.json`, which only its owner can read. Never print it, log it or
+copy it: OpenAI accepts each refresh token only once. Next to it are
+`chatgpt.lock` and, during a change, `chatgpt.json.tmp`. `config/backend.yaml`,
+`config/chat.yaml`, `config/devices.yaml`, the three ChatGPT files, `.env`, and
+`data/` are gitignored.
+
+## ChatGPT plan
+
+`hearth-backend sign-in` lets hearth use the ChatGPT plan of USER. Only USER may
+use hearth on this plan, on each device with a token. If another person will use
+it, switch to a provider with an API key first.
+
+The sign-in belongs on the computer that runs the server. The browser comes back
+to port 8766 of its own computer. To sign in for a server on the Nest, connect
+that port first, run `sign-in` on the Nest, and open its link on this computer:
+
+```
+ssh -L 8766:127.0.0.1:8766 nest
+```
 
 ## Run locally
 

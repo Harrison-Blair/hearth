@@ -2,6 +2,9 @@
 config/backend.yaml
 config/chat.yaml
 config/devices.yaml
+config/chatgpt.json
+config/chatgpt.json.tmp
+config/chatgpt.lock
 .env
 
 # Runtime data
