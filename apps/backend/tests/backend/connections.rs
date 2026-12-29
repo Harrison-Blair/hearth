@@ -1,8 +1,10 @@
 //! Sign-in, limits, and the end of a connection.
 
+use std::fs;
 use std::time::Duration;
 
-use hearth_protocol::ServerMessage;
+use hearth_protocol::{PROTOCOL_VERSION, ServerMessage};
+use serde_json::Value;
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
 use tokio::time::{self, Instant, sleep};
@@ -37,17 +39,43 @@ async fn a_wrong_token_is_rejected_and_logged_without_the_token() {
     assert!(!hearth.log().text().contains("super-secret-token"));
 }
 
+/// The name can be a token in the wrong place, also one that was not copied completely.
 #[tokio::test]
-async fn an_unknown_device_is_rejected() {
-    let (code, _) = first_message(|token| hello("missing", token, 1)).await;
-    assert_eq!(code, 4401);
+async fn an_unknown_device_is_rejected_and_logged_without_its_name() {
+    let hearth = Hearth::start(&Model::replying(&["unused"]).await).await;
+    let token = hearth.devices().add("desk").unwrap();
+    let check = async |name: &str| {
+        for (version, code, reason) in [
+            (PROTOCOL_VERSION, 4401, "invalid_credentials"),
+            (PROTOCOL_VERSION + 1, 4400, "protocol_version"),
+        ] {
+            let mut client = Client::connect(&hearth.url()).await;
+            client.send(hello(name, &token, version)).await;
+            assert_eq!(client.close_code().await, code);
+            let record = hearth.log().records().pop().unwrap();
+            assert_eq!(record["event"], "auth_rejected");
+            assert_eq!(record["reason"], reason);
+            assert_eq!(record.get("device_id"), Some(&Value::Null));
+        }
+        assert!(!hearth.log().text().contains(name));
+    };
+    check(&token).await;
+    check(&token[..token.len() - 1]).await;
+
+    // A damaged registry cannot confirm any name.
+    fs::write(hearth.folder.path().join("devices.yaml"), "- desk\n").unwrap();
+    check(&token).await;
+    check("desk").await;
+    assert_eq!(hearth.log().records().len(), 8);
 }
 
 #[tokio::test]
 async fn another_protocol_version_is_rejected() {
-    let (code, hearth) = first_message(|token| hello("desk", token, 2)).await;
+    let (code, hearth) = first_message(|token| hello("desk", token, PROTOCOL_VERSION + 1)).await;
     assert_eq!(code, 4400);
-    assert_eq!(hearth.log().records()[0]["reason"], "protocol_version");
+    let records = hearth.log().records();
+    assert_eq!(records[0]["device_id"], "desk");
+    assert_eq!(records[0]["reason"], "protocol_version");
 }
 
 #[tokio::test]

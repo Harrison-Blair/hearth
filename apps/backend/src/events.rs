@@ -14,7 +14,7 @@ pub enum Event<'a> {
         device_id: &'a str,
     },
     AuthRejected {
-        /// `None` when the client did not give a name.
+        /// `None` when the client did not give a name, or the registry does not confirm it.
         device_id: Option<&'a str>,
         reason: &'a str,
     },
