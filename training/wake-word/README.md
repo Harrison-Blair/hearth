@@ -171,10 +171,18 @@ Without access to the podcasts, run `uv run train.py media --without-podcasts`.
 
 ### 4. Train the model
 
-A model without your clips, which can go into the repository:
+A model without your clips, which can go into the repository. Train it to a new
+file in the data folder, because `train.py` never replaces a file:
 
 ```sh
-uv run train.py fit --out ../../models/calcifer.onnx
+uv run train.py fit --out ../../data/wake-word/models/baseline.onnx
+```
+
+Read its report, as below, without `--compare`. Then copy it over the model in the
+repository:
+
+```sh
+cp ../../data/wake-word/models/baseline.onnx ../../models/calcifer.onnx
 ```
 
 A model with your clips, which stays private:
@@ -194,7 +202,7 @@ The report needs the packages of the `train` group, as the training does.
 
 ```sh
 uv run report.py ../../data/wake-word/models/own.onnx \
-  --compare ../../models/calcifer.onnx
+  --compare ../../data/wake-word/models/baseline.onnx
 ```
 
 It prints how many words each model heard, for each test session, and the results on
