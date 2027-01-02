@@ -21,3 +21,7 @@ torch 2.16.0. Results on sound that the training did not use:
 | Similar words and sentences | 2 of 400 gave a wake |
 | TV, video, music, speeches and podcasts | 0 wakes in 25 hours |
 | Words stretched to 1.4 to 2.5 seconds | 117 of 128 heard |
+
+These results use the limit 0.5, which the training sets. For now `hearth-wake` uses
+0.4, to hear more words that a sentence follows: 275 of 300 heard, 2 of 400 gave a
+wake, and 1 wake in 25 hours.

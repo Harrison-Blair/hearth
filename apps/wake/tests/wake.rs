@@ -19,9 +19,9 @@ fn wakes(scores: impl IntoIterator<Item = f32>) -> Vec<usize> {
 fn scores(length: usize, at_limit: &[usize]) -> impl Iterator<Item = f32> {
     (0..length).map(|index| {
         if at_limit.contains(&index) {
-            0.5
+            0.4
         } else {
-            0.499
+            0.399
         }
     })
 }
