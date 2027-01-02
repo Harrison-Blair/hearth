@@ -1,32 +1,48 @@
-//! The conversation, in memory until the chat closes.
+//! The conversation, in memory until `/clear` or the end of the chat.
 
-use crate::llm::ChatMessage;
+use crate::llm::{Answer, ChatMessage};
 
-/// How many completed turns the model gets with a question.
-const MAX_TURNS: usize = 20;
+const NO_ROOM: &str = "The model had no room for the full reply. \
+                       Enter /clear to start a new conversation.";
+const PART_DROPPED: &str = "The conversation is too long for the model. \
+                            It no longer knows the oldest part. \
+                            Enter /clear to start a new one.";
 
-/// The last turns. Each one is a question and its complete reply.
+/// All completed turns. Each one is a question and its reply.
 #[derive(Default)]
 pub struct History {
     messages: Vec<ChatMessage>,
+    /// The highest number of tokens that the service counted in a request.
+    prompt_tokens: Option<u64>,
 }
 
 impl History {
-    /// The messages for a new question: the last turns and the question.
+    /// The messages for a new question: all turns and the question.
     pub fn messages(&self, question: &str) -> Vec<ChatMessage> {
         let mut messages = self.messages.clone();
         messages.push(ChatMessage::user(question));
         messages
     }
 
-    /// Adds a completed turn.
-    pub fn add(&mut self, question: &str, reply: String) {
+    /// Adds a completed turn. The result is a note for USER if the conversation has
+    /// become too long for the model.
+    pub fn add(&mut self, question: &str, answer: Answer) -> Option<&'static str> {
+        if answer.is_cut && answer.text.is_empty() {
+            return Some(NO_ROOM);
+        }
         self.messages.push(ChatMessage::user(question));
         self.messages.push(ChatMessage {
             role: "assistant",
-            content: reply,
+            content: answer.text,
         });
-        let excess = self.messages.len().saturating_sub(2 * MAX_TURNS);
-        self.messages.drain(..excess);
+        // Each request contains the one before it, so a complete one has more tokens.
+        let part_dropped =
+            answer.prompt_tokens.is_some() && answer.prompt_tokens <= self.prompt_tokens;
+        self.prompt_tokens = self.prompt_tokens.max(answer.prompt_tokens);
+        if answer.is_cut {
+            Some(NO_ROOM)
+        } else {
+            part_dropped.then_some(PART_DROPPED)
+        }
     }
 }

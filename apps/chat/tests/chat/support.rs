@@ -135,6 +135,17 @@ pub fn finish() -> String {
     chunk(json!({}), json!("stop"))
 }
 
+/// The event that ends a reply for which the model has no more room.
+pub fn cut() -> String {
+    chunk(json!({}), json!("length"))
+}
+
+/// The event with the size of the request. It comes after the end of the reply.
+pub fn usage(prompt_tokens: u64) -> String {
+    let usage = json!({"prompt_tokens": prompt_tokens, "completion_tokens": 1});
+    format!("data: {}\n\n", json!({"choices": [], "usage": usage}))
+}
+
 fn chunk(delta: Value, finish_reason: Value) -> String {
     let chunk = json!({
         "id": "chatcmpl-stub",

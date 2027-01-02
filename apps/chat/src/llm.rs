@@ -33,6 +33,16 @@ impl ChatMessage {
     }
 }
 
+/// A complete reply of the model.
+#[derive(Debug)]
+pub struct Answer {
+    pub text: String,
+    /// The model had no room for the rest of the text.
+    pub is_cut: bool,
+    /// The size of the request, if the service tells it.
+    pub prompt_tokens: Option<u64>,
+}
+
 /// The language model.
 pub struct LlmClient {
     http: reqwest::Client,
@@ -85,17 +95,21 @@ impl LlmClient {
         &self,
         messages: &[ChatMessage],
         mut show: impl FnMut(&str),
-    ) -> Result<String, String> {
-        let reply = async {
+    ) -> Result<Answer, String> {
+        let answer = async {
             let mut reply = self.open(messages).await?;
             let mut text = String::new();
             while let Some(piece) = reply.next_piece().await? {
                 show(&piece);
                 text.push_str(&piece);
             }
-            Ok(text)
+            Ok(Answer {
+                text,
+                is_cut: reply.is_cut,
+                prompt_tokens: reply.prompt_tokens,
+            })
         };
-        reply
+        answer
             .await
             .map_err(|cause: String| redact(&cause, &self.secrets))
     }
@@ -103,7 +117,12 @@ impl LlmClient {
     /// Sends the request until a reply starts. A started reply is never asked for
     /// again, because that could cost twice.
     async fn open(&self, messages: &[ChatMessage]) -> Result<Reply, String> {
-        let body = json!({"model": self.model, "messages": messages, "stream": true});
+        let body = json!({
+            "model": self.model,
+            "messages": messages,
+            "stream": true,
+            "stream_options": {"include_usage": true},
+        });
         let mut retries = 0;
         loop {
             let result = self.send(&body).await;
@@ -186,12 +205,16 @@ struct Reply {
     data: Vec<String>,
     /// The model said that the reply is complete.
     finished: bool,
+    is_cut: bool,
+    prompt_tokens: Option<u64>,
 }
 
 #[derive(Deserialize)]
 struct Chunk {
     error: Option<Value>,
     choices: Option<Vec<Choice>>,
+    #[serde(default)]
+    usage: Value,
 }
 
 #[derive(Deserialize)]
@@ -213,6 +236,8 @@ impl Reply {
             buffer: Vec::new(),
             data: Vec::new(),
             finished: false,
+            is_cut: false,
+            prompt_tokens: None,
         }
     }
 
@@ -268,10 +293,14 @@ impl Reply {
             let message = error_message(&error).unwrap_or("no reason given");
             return Err(format!("error during the reply: {message}"));
         }
+        // The event with the usage can have no choice.
+        let prompt_tokens = chunk.usage["prompt_tokens"].as_u64();
+        self.prompt_tokens = prompt_tokens.or(self.prompt_tokens);
         let Some(choice) = chunk.choices.into_iter().flatten().next() else {
             return Ok(None);
         };
         self.finished |= choice.finish_reason.is_some();
+        self.is_cut |= choice.finish_reason.as_deref() == Some("length");
         Ok(choice.delta.content.filter(|content| !content.is_empty()))
     }
 }

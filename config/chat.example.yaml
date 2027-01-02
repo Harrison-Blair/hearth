@@ -1,6 +1,6 @@
 # Settings of the chat. Copy to config/chat.yaml; that file is gitignored.
 # HEARTH_CHAT__* environment variables override these values, e.g. HEARTH_CHAT__MODEL.
 base_url: http://localhost:11434/v1  # root of an OpenAI-compatible API
-model: gemma4:e2b                    # model name sent to the service
+model: hearth-gemma4                 # model name sent to the service; AGENTS.md creates it
 # api_key_env: OPENROUTER_API_KEY    # variable or .env name that holds the key
 timeout_s: 30                        # longest silence of the model, in seconds

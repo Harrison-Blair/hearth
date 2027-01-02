@@ -107,6 +107,11 @@ fn chat(runtime: &Runtime, client: &LlmClient, mut input: Input) -> Result<(), B
         if line.trim().is_empty() {
             continue;
         }
+        if line.trim() == "/clear" {
+            history = History::default();
+            show("New conversation.\n")?;
+            continue;
+        }
         // In a terminal, Enter has ended the line of the prompt.
         let mut line_is_open = matches!(input, Input::Lines(_));
         let mut shown = Ok(());
@@ -121,7 +126,11 @@ fn chat(runtime: &Runtime, client: &LlmClient, mut input: Input) -> Result<(), B
             show("\n")?;
         }
         match reply {
-            Ok(reply) => history.add(&line, reply),
+            Ok(answer) => {
+                if let Some(note) = history.add(&line, answer) {
+                    eprintln!("note: {note}");
+                }
+            }
             Err(cause) => {
                 eprintln!(
                     "error [llm_unavailable]: The assistant is unavailable. Try again.\n  {}",

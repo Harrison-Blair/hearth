@@ -3,6 +3,7 @@
 mod config;
 mod history;
 mod model;
+mod notes;
 mod pipe;
 mod support;
 mod terminal;

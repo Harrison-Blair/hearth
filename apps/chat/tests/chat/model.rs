@@ -27,7 +27,9 @@ async fn ask_with_key(url: &str, key: &str) -> Result<String, String> {
     let path = folder.path().join("config/chat.yaml");
     let config = ChatConfig::load(&path, &environment.unwrap()).unwrap();
     let client = LlmClient::new(config).unwrap();
-    client.ask(&History::default().messages("hi"), |_| {}).await
+    let messages = History::default().messages("hi");
+    let answer = client.ask(&messages, |_| {}).await;
+    answer.map(|answer| answer.text)
 }
 
 async fn ask(url: &str) -> Result<String, String> {
@@ -330,6 +332,19 @@ async fn a_long_reply_is_not_cut() {
     let start = Instant::now();
     assert_eq!(ask(&model.url).await.unwrap(), "x".repeat(10));
     assert!(start.elapsed() >= Duration::from_secs(3));
+}
+
+/// The connection can stay open after the last event.
+#[tokio::test]
+async fn the_chat_does_not_wait_after_the_last_event() {
+    let model = Model::start(|_| async {
+        let reply = piece("full") + &finish() + "data: [DONE]\n\n";
+        slowly(vec![(0, reply), (5000, String::new())])
+    })
+    .await;
+    let start = Instant::now();
+    assert_eq!(ask(&model.url).await.unwrap(), "full");
+    assert!(start.elapsed() < Duration::from_millis(900));
 }
 
 #[tokio::test]

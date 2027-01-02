@@ -22,7 +22,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
 
-use crate::support::{Model, SOON, command, finish, folder, piece, settings};
+use crate::support::{Model, SOON, command, cut, finish, folder, piece, settings};
 
 const LEFT: &str = "\x1b[D";
 const RIGHT: &str = "\x1b[C";
@@ -225,6 +225,63 @@ async fn arrow_keys_move_the_cursor_and_bring_lines_back() {
     let folder = terminal.folder.path();
     assert_eq!(names(folder.to_owned()), ["config"]);
     assert_eq!(names(folder.join("config")), ["chat.yaml"]);
+}
+
+/// The texts of the messages in the last request.
+fn last_request(model: &Model) -> Vec<String> {
+    let requests = model.requests();
+    let messages = requests.last().unwrap()["messages"].as_array().unwrap();
+    let text = |message: &serde_json::Value| message["content"].as_str().unwrap().into();
+    messages.iter().map(text).collect()
+}
+
+#[tokio::test]
+async fn clear_at_the_prompt_starts_a_new_conversation_and_keeps_the_lines() {
+    let model = Model::replying(&["ok"]).await;
+    let mut terminal = Terminal::start(&model);
+    terminal.see("> ").await;
+    terminal.type_keys("one\r");
+    terminal.see("ok\r\n").await;
+    terminal.see("> ").await;
+    terminal.type_keys(" /clear \r");
+    terminal.see("\r\nNew conversation.\r\n").await;
+    terminal.see("> ").await;
+    terminal.type_keys(&format!("{UP}{UP}\r"));
+    terminal.see("ok\r\n").await;
+    assert_eq!(model.questions(), ["one", "one"]);
+    assert_eq!(last_request(&model), ["one"]);
+}
+
+#[tokio::test]
+async fn clear_that_is_typed_during_a_reply_works_after_it() {
+    let (model, mut replies) = Model::by_hand().await;
+    let mut terminal = Terminal::start(&model);
+    terminal.see("> ").await;
+    terminal.type_keys("one\r");
+    let reply = replies.next().await;
+    terminal.type_keys("/clear\rtwo\r");
+    terminal.input_waits().await;
+    reply.send(piece("full") + &finish()).unwrap();
+    drop(reply);
+    terminal.see("full\r\n").await;
+    terminal.see("New conversation.\r\n").await;
+    replies.next().await;
+    assert_eq!(model.questions(), ["one", "two"]);
+    assert_eq!(last_request(&model), ["two"]);
+}
+
+#[tokio::test]
+async fn a_note_is_below_the_reply() {
+    let (model, mut replies) = Model::by_hand().await;
+    let mut terminal = Terminal::start(&model);
+    terminal.see("> ").await;
+    terminal.type_keys("one\r");
+    let events = piece("partial") + &cut();
+    replies.next().await.send(events).unwrap();
+    let screen = "partial\r\nnote: The model had no room for the full reply. \
+                  Enter /clear to start a new conversation.\r\n";
+    terminal.see(screen).await;
+    terminal.see("> ").await;
 }
 
 #[tokio::test]

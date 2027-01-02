@@ -42,7 +42,7 @@ fn the_example_explains_each_setting_and_loads() {
     }
     let config = load(&text, &[]).unwrap();
     assert_eq!(config.base_url.as_str(), "http://localhost:11434/v1");
-    assert_eq!(config.model, "gemma4:e2b");
+    assert_eq!(config.model, "hearth-gemma4");
     assert_eq!(config.api_key, None);
     assert_eq!(config.timeout, Duration::from_secs(30));
 
@@ -61,7 +61,7 @@ async fn the_example_is_enough_to_start_the_chat() {
     chat.env("HEARTH_CHAT__BASE_URL", &model.url);
     let result = run(&mut chat, "hello\n").await;
     assert_eq!(result, (Some(0), "> Hi there.\n> ".into(), String::new()));
-    assert_eq!(model.requests()[0]["model"], "gemma4:e2b");
+    assert_eq!(model.requests()[0]["model"], "hearth-gemma4");
 }
 
 #[test]
