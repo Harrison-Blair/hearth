@@ -75,22 +75,22 @@ def write_media(data: Path, half: str, seed: int) -> None:
         soundfile.write(folder / f"{number:04d}.flac", sound, clips.RATE, "PCM_16")
 
 
-def test_wakes_less_than_two_seconds_apart_are_one() -> None:
-    def count(*frames: int) -> int:  # one score each 0.08 s, so 25 scores are 2 s
+def test_wakes_need_a_short_pause_between_them() -> None:
+    def count(*frames: int) -> int:  # one score each 0.08 s, so 4 scores are 0.32 s
         scores = np.zeros(100)
         scores[list(frames)] = 0.5
         return train.wakes(scores, 0.5)
 
     assert count() == 0
-    assert count(0, 25) == 1  # 24 scores between them: 1.92 s
-    assert count(0, 26) == 2
-    assert count(3, 20, 60, 99) == 3
+    assert count(0, 4) == 1
+    assert count(0, 5) == 2
+    assert count(3, 6, 60, 99) == 3
 
 
 def test_limit_allows_one_wake_in_each_24_hours() -> None:
-    # The wakes by height: 9, then 8, then 7 (6 is less than 2 s after 9), then 5.
+    # The wakes by height: 9, then 8, then 7 (6 is less than 0.32 s after 9), then 5.
     first, second = np.full(200, -3.0), np.full(200, -3.0)
-    first[[10, 20, 100]] = 9, 6, 7
+    first[[10, 13, 100]] = 9, 6, 7
     second[[50, 150]] = 8, 5
     scores = [first, second]
     assert train.choose_limit(scores, 23) == pytest.approx(9, abs=0.02)
@@ -137,6 +137,7 @@ def pretend_training(start, speech, config, device):
 loop.train = pretend_training
 train.CLIPS = {"train": (3, 2, 1), "test": (1, 1, 0)}  # the sets that the test makes
 train.MEDIA = {train.PODCASTS: 0, "audioset_eval": 0, "fma": 2 / 30}  # 2 files each
+train.stretched = lambda sound, factor, folder: sound  # keeps the mark
 train.fit(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3:], "cpu")
 """
 
@@ -159,11 +160,40 @@ def write_voices(data: Path, split: str, marks: dict[str, list[int]]) -> None:
     for category, numbers in marks.items():
         for mark in numbers:
             times = {"onset_s": 0.1, "offset_s": 0.9}
-            if category == "positive":
+            if category != "speech":
                 times |= {"phrase_onset_s": 0.1, "phrase_offset_s": 0.9}
             meta = {"id": f"{split}-{mark}", "category": category, **times}
             writer.add(marked(mark) / 32768, meta)
     writer.flush()
+
+
+def test_copies_have_other_lengths_and_the_same_pitch(tmp_path) -> None:
+    dataset = pytest.importorskip("livekit_wakeword_bench.dataset")
+    bench = pytest.importorskip("livekit_wakeword_bench")
+    time = np.arange(2 * clips.RATE) / clips.RATE
+    tone = 0.5 * np.sin(2 * np.pi * 440 * time) * ((time >= 0.5) & (time < 1.5))
+    writer = dataset.ShardWriter(tmp_path / "voices", "train", clips.RATE)
+    for category in ("positive", "adversarial", "speech"):
+        times = {"phrase_onset_s": 0.5, "phrase_offset_s": 1.5}
+        writer.add(tone, {"id": category, "category": category, **times})
+    writer.flush()
+
+    copies = list(bench.WakeWordData(str(train.other_lengths(tmp_path)), split="train"))
+    found = Counter(copy.meta["category"] for copy in copies)
+    assert found == {"positive": 2, "adversarial": 2}
+    for faster, slower in (copies[:2], copies[2:]):
+        for copy, low, high in ((faster, 0.5, 1.0), (slower, 1.0, 1.9)):
+            start, end = copy.meta["onset_s"], copy.meta["offset_s"]
+            assert low <= end - start <= high
+            assert len(copy.audio) / clips.RATE == pytest.approx(
+                2 * (end - start), 0.05
+            )
+            loud = np.flatnonzero(np.abs(copy.audio) > 0.25) / clips.RATE
+            assert loud[0] == pytest.approx(start, abs=0.05)
+            assert loud[-1] == pytest.approx(end, abs=0.05)
+            middle = copy.audio[int(start * clips.RATE) : int(end * clips.RATE)]
+            pitch = np.argmax(np.abs(np.fft.rfft(middle))) * clips.RATE / len(middle)
+            assert pitch == pytest.approx(440, abs=5)
 
 
 def test_fit(tmp_path, encoders) -> None:
@@ -188,14 +218,14 @@ def test_fit(tmp_path, encoders) -> None:
     text = fit("a.onnx")
     used = json.loads(text.split("INPUT ")[1].splitlines()[0])
     marks = {name: [row[0] for row in rows] for name, rows in used.items()}
-    assert marks == {
-        "positive": [1, 2, 3, 11, 11, 12, 12, 31, 31],
-        "adversarial": [4, 5, 13, 13, 32, 32],
+    assert marks == {  # each synthetic phrase also has a faster and a slower copy
+        "positive": [1, 1, 1, 2, 2, 2, 3, 3, 3, 11, 11, 12, 12, 31, 31],
+        "adversarial": [4, 4, 4, 5, 5, 5, 13, 13, 32, 32],
         "speech": [6],
     }
     # 0.25 s and 0.75 s, the times in clips.jsonl
-    assert used["positive"][3] == [11, 4000, 12000]
-    assert used["adversarial"][2] == [13, 4000, 12000]
+    assert [11, 4000, 12000] in used["positive"]
+    assert [13, 4000, 12000] in used["adversarial"]
 
     # In 2 minutes no wake is allowed, so the loudest moment stays just below 0.5.
     pytest.importorskip("onnxruntime")

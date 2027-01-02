@@ -17,10 +17,12 @@ import logging
 import multiprocessing
 import os
 import shutil
+import subprocess
 import sys
+import tempfile
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -62,6 +64,10 @@ MEDIA = {
 MEDIA_CLIP = 60 * clips.RATE  # samples in each file of the pool
 
 STEPS = 5000
+# The synthetic voices speak at nearly one speed, and people do not. So the training also
+# gets a faster and a slower copy of each wake word and similar phrase.
+LENGTHS = ((0.5, 1.0), (1.0, 2.5))  # times the length of the clip
+LONGEST = 1.9  # seconds of a phrase that fit in the window of the training
 FRAME = 1280  # samples for each score of the model
 # Samples before a score that it can depend on. Each of the 4 blocks of the model looks
 # 32 scores back and then 14 more, and its last part 15: 199 in all, and a little for the
@@ -315,6 +321,61 @@ def own_clips(data: Path, sessions: list[str]) -> Path:
     return folder
 
 
+def stretched(sound: np.ndarray, factor: float, folder: Path) -> np.ndarray:
+    """The sound at another length and the same pitch, from the program rubberband."""
+    import soundfile
+
+    before, after = folder / "before.wav", folder / "after.wav"
+    soundfile.write(before, sound, clips.RATE, "PCM_16")
+    command = ["rubberband", "--quiet", "--fine", "--time", f"{factor:.4f}"]
+    subprocess.run([*command, before, after], check=True, capture_output=True)
+    return soundfile.read(after, dtype="float32")[0]
+
+
+def _other_lengths(item: tuple[np.ndarray, dict[str, Any], int]) -> list[Any]:
+    sound, meta, seed = item
+    start, end = meta["phrase_onset_s"], meta["phrase_offset_s"]
+    random = np.random.default_rng(seed)
+    made = []
+    with tempfile.TemporaryDirectory() as folder:
+        for number, (low, high) in enumerate(LENGTHS):
+            factor = float(np.exp(random.uniform(np.log(low), np.log(high))))
+            factor = min(factor, max(1.0, LONGEST / (end - start)))
+            # The training puts the end of the phrase into its window. It reads the times
+            # of a similar phrase from the columns without "phrase".
+            times = {"onset_s": start * factor, "offset_s": end * factor}
+            times |= {f"phrase_{key}": value for key, value in times.items()}
+            made.append(
+                (
+                    stretched(sound, factor, Path(folder)),
+                    meta | times | {"id": f"{meta['id']}/length-{number}"},
+                )
+            )
+    return made
+
+
+def other_lengths(data: Path) -> Path:
+    """Write copies of the training voices with other lengths."""
+    from livekit_wakeword_bench import WakeWordData
+    from livekit_wakeword_bench.dataset import ShardWriter
+
+    folder = data / "cache" / "lengths"
+    shutil.rmtree(folder, ignore_errors=True)
+    writer = ShardWriter(folder, "train", clips.RATE)
+    voices = WakeWordData(str(data / "voices"), split="train")
+    items = [
+        (clip.audio, clip.meta, seed)
+        for seed, clip in enumerate(voices)
+        if clip.meta["category"] != "speech"
+    ]
+    with ThreadPoolExecutor(os.cpu_count()) as pool:  # rubberband does the work
+        for copies in pool.map(_other_lengths, items):
+            for sound, meta in copies:
+                writer.add(sound, meta)
+    writer.flush()
+    return folder
+
+
 def keep_private(data: Path) -> None:
     """Make the training tool and its loader keep their copies of clips in `data`."""
     import datasets.config
@@ -455,7 +516,7 @@ def fit(data: Path, out: Path, sessions: list[str], device: str) -> None:
     from livekit.wakeword_train.pipeline import STANDARD_P_PARTY
 
     keep_private(data)
-    speech = [str(data / "voices")]
+    speech = [str(data / "voices"), str(other_lengths(data))]
     if sessions:
         speech += [str(own_clips(data, sessions))] * 2  # each clip counts twice
     start = load_pretrained("standard").bake(WAKE_WORD)

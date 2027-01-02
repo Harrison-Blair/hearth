@@ -24,13 +24,13 @@ DATA = Path(__file__).resolve().parents[2] / "data" / "wake-word"
 
 Samples = npt.NDArray[np.int16]
 
-WAKE_GAP = 25  # scores of 80 ms: 2 seconds
+WAKE_GAP = 4  # scores of 80 ms: 0.32 seconds
 
 
 def new_wake(gap):
     """The one rule for counting wakes. `gap` is the number of scores, one or an array,
     from the last score at the wake limit to this one. A wake ends when the score stayed
-    below the limit for 2 seconds.
+    below the limit for 0.32 seconds.
     """
     return gap > WAKE_GAP
 

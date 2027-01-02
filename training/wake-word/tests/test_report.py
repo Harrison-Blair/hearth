@@ -169,11 +169,11 @@ def test_whole_report(tmp_path) -> None:
         writer.add(beeps(2, 1.0, level=level) / 32768, meta)
     writer.flush()
 
-    # Second half: 3 sounds in 2 minutes, but two are less than 2 seconds apart.
+    # Second half: 3 sounds in 2 minutes, but two are less than 0.32 seconds apart.
     for half, number, at in (
         ("first", 0, [1, 5, 9]),
         ("first", 1, []),
-        ("second", 0, [10, 11.2]),
+        ("second", 0, [10, 10.24]),
         ("second", 1, [30]),
     ):
         folder = data / "media" / "fma" / half
