@@ -1,0 +1,28 @@
+name: Wake word training
+
+on:
+  push:
+    paths:
+      - training/wake-word/**
+      - .github/workflows/wake-word-training.yml
+  pull_request:
+    paths:
+      - training/wake-word/**
+      - .github/workflows/wake-word-training.yml
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: training/wake-word
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.14.0"
+      - run: uv sync --locked
+      - run: uv run ruff check
+      - run: uv run ruff format --check
+      - run: uv run pyright
+      - run: uv run pytest
