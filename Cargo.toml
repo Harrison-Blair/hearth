@@ -10,8 +10,10 @@ publish = false
 [workspace.dependencies]
 hearth-config = { path = "libs/config" }
 
+nix = "0.32.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde-saphyr = { version = "3.2.0", default-features = false, features = ["deserialize"] }
 serde_json = "1.0.157"
 tempfile = "3.27.0"
+thiserror = "2.0.27"
 url = "2.5.9"

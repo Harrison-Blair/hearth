@@ -1,0 +1,17 @@
+[package]
+name = "hearth-wake"
+description = "Plays a tone when it hears the wake word"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+# On a desktop, only the sound server knows the default microphone of the system.
+cpal = { version = "0.18.2", features = ["pulseaudio"] }
+livekit-wakeword = "0.2.0"
+thiserror.workspace = true
+
+[dev-dependencies]
+nix = { workspace = true, features = ["fs", "signal"] }
+tempfile.workspace = true
