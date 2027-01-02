@@ -14,7 +14,7 @@ use nix::libc;
 use nix::poll::{PollFd, PollFlags, poll};
 use nix::pty::openpty;
 use nix::sys::signal::{Signal, kill};
-use nix::sys::termios::{Termios, tcgetattr};
+use nix::sys::termios::{SetArg, Termios, tcgetattr, tcsetattr};
 use nix::unistd::{Pid, setsid, write};
 use serde_json::json;
 use tempfile::TempDir;
@@ -29,6 +29,8 @@ const RIGHT: &str = "\x1b[C";
 const UP: &str = "\x1b[A";
 const CTRL_C: &str = "\x03";
 const CTRL_D: &str = "\x04";
+const CTRL_Q: &str = "\x11";
+const CTRL_S: &str = "\x13";
 const CTRL_U: &str = "\x15";
 
 /// The program in a pseudo-terminal.
@@ -117,7 +119,7 @@ impl Terminal {
         assert!(result.is_ok(), "no {text:?} in {unseen:?}");
     }
 
-    /// Waits until the terminal has a complete line or the end of the input for the program.
+    /// Waits until the terminal has input for the program.
     async fn input_waits(&self) {
         let waits = async {
             loop {
@@ -132,18 +134,23 @@ impl Terminal {
         result.expect("the terminal has no input");
     }
 
-    fn interrupt(&self) {
+    fn send(&self, signal: Signal) {
         let id = self.chat.id().unwrap().try_into().unwrap();
-        kill(Pid::from_raw(id), Signal::SIGINT).unwrap();
+        kill(Pid::from_raw(id), signal).unwrap();
     }
 
     /// Waits for the end of the program: code 0, and a terminal as before the start.
     async fn ends(&mut self) {
+        self.ends_with(0).await;
+    }
+
+    async fn ends_with(&mut self, code: i32) {
         let status = timeout(SOON, self.chat.wait()).await;
         let status = status.expect("the program still runs").unwrap();
-        assert_eq!(status.code(), Some(0));
+        assert_eq!(status.code(), Some(code));
         assert_eq!(tcgetattr(&self.inside).unwrap(), self.settings_before);
-        // The special paste mode of the editor is off.
+        // The special paste mode of the editor is off. Ctrl-Q ends an earlier Ctrl-S.
+        self.type_keys(CTRL_Q);
         write(&self.inside, b"the end").unwrap();
         self.see("the end").await;
         let [on, off] = ["\x1b[?2004h", "\x1b[?2004l"].map(|code| self.screen.rfind(code));
@@ -295,6 +302,10 @@ async fn keys_before_and_during_a_reply_keep_their_order() {
         ("one\rt", "wo\r", &["one", "two"][..]),
         ("one\rtwo\r", "three\r", &["one", "two", "three"]),
         ("one\rtwo\r", "", &["one", "two"]),
+        // Keys that delete text from before the reply.
+        ("one\rx", "\x7ftwo\r", &["one", "two"]),
+        ("one\rpa", "rt\x15next\r", &["one", "next"]),
+        ("one\rpa", "rt\x15", &["one"]),
     ] {
         let (model, mut replies) = Model::by_hand().await;
         let mut terminal = Terminal::start(&model);
@@ -311,6 +322,23 @@ async fn keys_before_and_during_a_reply_keep_their_order() {
         terminal.ends().await;
         assert_eq!(model.questions(), questions);
     }
+}
+
+/// The line mode of Linux keeps only 4,095 bytes of a line.
+#[tokio::test]
+async fn a_long_line_that_is_typed_during_a_reply_is_not_cut() {
+    let (model, mut replies) = Model::by_hand().await;
+    let mut terminal = Terminal::start(&model);
+    terminal.see("> ").await;
+    terminal.type_keys("one\r");
+    let reply = replies.next().await;
+    let long = "long ".repeat(1000) + "end";
+    terminal.type_keys(&format!("{long}\r"));
+    terminal.input_waits().await;
+    reply.send(finish()).unwrap();
+    drop(reply);
+    replies.next().await;
+    assert_eq!(model.questions(), ["one", &long]);
 }
 
 #[tokio::test]
@@ -352,6 +380,29 @@ async fn ctrl_d_during_a_reply_ends_the_chat_after_it() {
         terminal.see(end).await;
         terminal.ends().await;
     }
+}
+
+/// After Ctrl-Z and `fg`, a shell gives the terminal its own settings.
+#[tokio::test]
+async fn ctrl_d_works_after_a_shell_changed_the_terminal() {
+    let (model, mut replies) = Model::by_hand().await;
+    let mut terminal = Terminal::start(&model);
+    terminal.see("> ").await;
+    terminal.type_keys("one\r");
+    let reply = replies.next().await;
+    let settings = &terminal.settings_before;
+    tcsetattr(&terminal.inside, SetArg::TCSANOW, settings).unwrap();
+    reply.send(finish()).unwrap();
+    drop(reply);
+    terminal.see("> ").await;
+    terminal.type_keys("two\r");
+    let reply = replies.next().await;
+    terminal.type_keys(CTRL_D);
+    terminal.input_waits().await;
+    reply.send(finish()).unwrap();
+    drop(reply);
+    terminal.ends().await;
+    assert_eq!(model.questions(), ["one", "two"]);
 }
 
 #[tokio::test]
@@ -415,7 +466,7 @@ async fn the_key_ctrl_c_ends_the_chat() {
 #[tokio::test]
 async fn the_signal_of_ctrl_c_ends_the_chat() {
     for name in ["xterm-256color", "dumb"] {
-        ctrl_c_ends_the_chat(|terminal| terminal.interrupt(), name).await;
+        ctrl_c_ends_the_chat(|terminal| terminal.send(Signal::SIGINT), name).await;
     }
 }
 
@@ -445,6 +496,69 @@ async fn ctrl_c_shortly_after_enter_ends_the_chat() {
         terminal.type_keys(CTRL_C);
         terminal.ends().await;
     }
+}
+
+/// The chat shows the next prompt at the same moment. One try shows a damaged terminal
+/// only sometimes.
+#[tokio::test]
+async fn ctrl_c_at_the_end_of_a_reply_ends_the_chat() {
+    let (model, mut replies) = Model::by_hand().await;
+    let key = |terminal: &mut Terminal| terminal.type_keys(CTRL_C);
+    let signal = |terminal: &mut Terminal| terminal.send(Signal::SIGINT);
+    for stop in [key, signal] {
+        for _ in 0..40 {
+            let mut terminal = Terminal::start(&model);
+            terminal.see("> ").await;
+            terminal.type_keys("one\r");
+            let reply = replies.next().await;
+            reply.send(piece("full")).unwrap();
+            terminal.see("full").await;
+            reply.send(finish() + "data: [DONE]\n\n").unwrap();
+            stop(&mut terminal);
+            terminal.ends().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn kill_ends_the_chat_and_restores_the_terminal() {
+    let (model, mut replies) = Model::by_hand().await;
+    // The last two times, the kill comes during a reply. Ctrl-S stops the output.
+    for (question, then) in [("", ""), ("hello\r", ""), ("hello\r", CTRL_S)] {
+        let mut terminal = Terminal::start(&model);
+        terminal.see("> ").await;
+        terminal.type_keys(question);
+        let _reply = match question {
+            "" => None,
+            _ => {
+                let reply = replies.next().await;
+                reply.send(piece("partial")).unwrap();
+                terminal.see("partial").await;
+                Some(reply)
+            }
+        };
+        terminal.type_keys(then);
+        // The terminal needs a moment to handle the key.
+        sleep(Duration::from_millis(100)).await;
+        terminal.send(Signal::SIGTERM);
+        terminal.ends_with(143).await;
+    }
+}
+
+/// The editor does not know this terminal, so the terminal itself edits the line.
+#[tokio::test]
+async fn a_terminal_without_an_editor_works() {
+    let model = Model::replying(&["ok"]).await;
+    let mut terminal = Terminal::start_with(&model, |command| {
+        command.env("TERM", "dumb");
+    });
+    terminal.see("> ").await;
+    terminal.type_keys("twx\x7fo\r");
+    terminal.see("ok\r\n").await;
+    terminal.see("> ").await;
+    terminal.type_keys(CTRL_D);
+    terminal.ends().await;
+    assert_eq!(model.questions(), ["two"]);
 }
 
 #[tokio::test]

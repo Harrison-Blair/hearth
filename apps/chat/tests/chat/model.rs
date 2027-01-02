@@ -333,6 +333,19 @@ async fn a_long_reply_is_not_cut() {
 }
 
 #[tokio::test]
+async fn a_slow_piece_inside_the_limit_is_a_part_of_the_reply() {
+    let model = Model::start(|_| async {
+        slowly(vec![
+            (0, piece("slow")),
+            (700, piece(" piece")),
+            (0, finish()),
+        ])
+    })
+    .await;
+    assert_eq!(ask(&model.url).await.unwrap(), "slow piece");
+}
+
+#[tokio::test]
 async fn comments_of_the_model_count_as_life() {
     let model = Model::start(|_| async {
         let mut parts = vec![(300, ": still working\n\n".to_owned()); 10];
