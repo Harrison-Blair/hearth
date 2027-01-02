@@ -7,8 +7,9 @@ use livekit_wakeword::{FRAME_SAMPLES, WakeWordError, WakeWordModel};
 /// The model takes 16-bit mono sound of this rate.
 pub const SAMPLE_RATE: u32 = livekit_wakeword::SAMPLE_RATE as u32;
 
-/// The training moves the limit of each model to this score.
-const LIMIT: f32 = 0.5;
+/// The training moves the limit of each model to 0.5. This lower one hears more words
+/// that a sentence follows.
+const LIMIT: f32 = 0.4;
 /// 0.32 seconds of scores, one for each 80 ms.
 const PAUSE: u64 = 4;
 
