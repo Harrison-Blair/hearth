@@ -134,6 +134,18 @@ class Recorder:
     def press(self, key: str) -> None:
         os.write(self.terminal, key.encode())
 
+    def click(self) -> None:
+        """The left button, as the terminal reports it: down, then up."""
+        self.press("\x1b[<0;10;5M")
+        time.sleep(0.1)
+        self.press("\x1b[<0;10;5m")
+
+    def take(self, *texts: str) -> str:
+        """Start the take of the prompt whose screen holds `texts`, with space."""
+        self.see(*texts, "NOT RECORDING")
+        self.press(" ")
+        return self.see(*texts, "[space] done")
+
     def play(self, **sounds: bytes) -> None:
         """Let the microphones hear these sounds now, all at the same time."""
         paths = [self.sounds / f"node.{name}.play" for name in sounds]
@@ -196,9 +208,7 @@ def test_a_session(tmp_path: Path, recorders: list) -> None:
     prompts = [row for row in ROWS if row[0] == "train"]
 
     # Two different sounds at the same time: the webcam's is quiet and 0.9 s later.
-    screen = recorder.see(
-        f"Clip 1 of {len(prompts)}", "[space] done", f'"{prompts[0][3]}"'
-    )
+    screen = recorder.take(f"Clip 1 of {len(prompts)}", f'"{prompts[0][3]}"')
     # The word and the manner are both in large letters.
     for large in (prompts[0][3], prompts[0][2]):
         assert "\n".join(record.big(large, 80)) in screen.replace("\r", "")
@@ -221,7 +231,7 @@ def test_a_session(tmp_path: Path, recorders: list) -> None:
 
     # r replaces both clips.
     recorder.press("r")
-    recorder.see("Clip 1 of", "[space] done")
+    recorder.take("Clip 1 of")
     desk, webcam = made(1.5, 0.45, 600, 3000), made(0.4, 0.8, 1200, 600)
     recorder.play(desk=desk[0], webcam=webcam[0])
     recorder.press(" ")
@@ -233,13 +243,13 @@ def test_a_session(tmp_path: Path, recorders: list) -> None:
 
     # One microphone hears nothing: the screen says so, and USER goes on.
     recorder.press(" ")
-    recorder.see("Clip 2 of", "[space] done")
+    recorder.take("Clip 2 of")
     desk = made(0.8, 0.6, 500, 3000)
     recorder.play(desk=desk[0])
     recorder.press(" ")
     recorder.see("Clip 2 of", "Heard nothing: webcam")
     recorder.press(" ")
-    recorder.see("Clip 3 of", "[space] done")
+    recorder.take("Clip 3 of")
     recorder.press("q")
     assert recorder.end() == 0
 
@@ -253,7 +263,7 @@ def test_a_session(tmp_path: Path, recorders: list) -> None:
     recorder = Recorder(tmp_path, "--session", "first")
     recorders.append(recorder)
     recorder.start()
-    recorder.see("Clip 3 of", "[space] done")
+    recorder.see("Clip 3 of", "NOT RECORDING")
     recorder.press("q")
     assert recorder.end() == 0
     assert clips.read_session(session) == kept
@@ -267,7 +277,7 @@ def test_the_test_role_has_its_own_list(tmp_path: Path, recorders: list) -> None
     recorders.append(recorder)
     recorder.start()
     prompts = [row for row in ROWS if row[0] == "test"]
-    recorder.see(f"Clip 1 of {len(prompts)}", "[space] done")
+    recorder.take(f"Clip 1 of {len(prompts)}")
     word = made(0.6, 0.6, 500, 3000)[0]
     recorder.play(desk=word, webcam=word)
     recorder.press(" ")
@@ -324,23 +334,112 @@ def wait(recorder: Recorder, seconds: float) -> None:
         recorder.read()
 
 
-def test_a_take_ends_by_itself_and_goes_on(tmp_path: Path, recorders: list) -> None:
+def test_a_take_ends_by_itself_and_the_next_one_waits(
+    tmp_path: Path, recorders: list
+) -> None:
     recorder = Recorder(tmp_path, "--session", "s")
     recorders.append(recorder)
     recorder.start()
-    screen = recorder.see("Clip 1 of", "[space] done", '"calcifer"')
+    screen = recorder.take("Clip 1 of", '"calcifer"')
     assert "█" in screen
     word = made(0.5, 0.6, 500, 3000, tail=1.5)
     recorder.play(desk=word[0], webcam=word[0])
     recorder.see("Clip 1 of", "Saved.")
     shown = time.monotonic()
-    recorder.see("Clip 2 of", "[space] done")
+    recorder.see("Clip 2 of", "NOT RECORDING", "[click] record", "[space] record")
     assert 1 < time.monotonic() - shown < 4
+    wait(recorder, 2)
+    recorder.see("Clip 2 of", "NOT RECORDING")
     session = tmp_path / "data" / "clips" / "s"
     stored = clips.read_session(session)
     assert len(stored) == 2
     for line in stored:
         check_clip(session, line, word[1])
+
+
+def test_sound_before_the_press_is_not_saved(tmp_path: Path, recorders: list) -> None:
+    recorder = Recorder(tmp_path, "--session", "s")
+    recorders.append(recorder)
+    recorder.start()
+    recorder.see("Clip 1 of", "NOT RECORDING")
+    early = made(0.5, 0.6, 900, 6000, tail=1.5)
+    recorder.play(desk=early[0], webcam=early[0])
+    wait(recorder, 2)
+    recorder.see("Clip 1 of", "NOT RECORDING")
+    session = tmp_path / "data" / "clips" / "s"
+    assert clips.read_session(session) == []
+    recorder.take("Clip 1 of")
+    word = made(0.5, 0.6, 500, 3000, tail=1.5)
+    recorder.play(desk=word[0], webcam=word[0])
+    recorder.see("Clip 1 of", "Saved.")
+    stored = clips.read_session(session)
+    assert len(stored) == 2
+    for line in stored:
+        check_clip(session, line, word[1])
+        assert (
+            early[1].tobytes() not in clips.read_wav(session / line["file"]).tobytes()
+        )
+
+
+@pytest.mark.parametrize("start", ["space", "click"])
+def test_the_sound_of_the_press_is_not_taken_as_the_word(
+    tmp_path: Path, recorders: list, start: str
+) -> None:
+    recorder = Recorder(tmp_path, "--session", "s")
+    recorders.append(recorder)
+    recorder.start()
+    recorder.see("Clip 1 of", "NOT RECORDING")
+    if start == "space":
+        recorder.press(" ")
+    else:
+        recorder.click()
+    # Long and loud enough to be taken as the word.
+    press = made(0.0, 0.2, 900, 8000, tail=0.02)
+    recorder.play(desk=press[0], webcam=press[0])
+    recorder.see("Clip 1 of", "[space] done")
+    wait(recorder, 2)  # a take with a word in it ends after 1 second of silence
+    recorder.see("Clip 1 of", "[space] done")
+    word = made(0.5, 0.6, 500, 3000, tail=1.5)
+    recorder.play(desk=word[0], webcam=word[0])
+    recorder.see("Clip 1 of", "Saved.")
+    session = tmp_path / "data" / "clips" / "s"
+    stored = clips.read_session(session)
+    assert len(stored) == 2
+    for line in stored:
+        check_clip(session, line, word[1])
+        sound = clips.read_wav(session / line["file"]).tobytes()
+        assert press[1].tobytes() not in sound
+
+
+def test_a_second_press_at_once_does_not_end_the_take(
+    tmp_path: Path, recorders: list
+) -> None:
+    recorder = Recorder(tmp_path, "--session", "s")
+    recorders.append(recorder)
+    recorder.start()
+    recorder.see("Clip 1 of", "NOT RECORDING")
+    recorder.click()
+    recorder.click()
+    recorder.see("Clip 1 of", "[space] done")
+    wait(recorder, 1)
+    recorder.see("Clip 1 of", "[space] done")
+
+
+def test_a_click_works_like_space_at_the_desk(tmp_path: Path, recorders: list) -> None:
+    recorder = Recorder(tmp_path, "--session", "s")
+    recorders.append(recorder)
+    recorder.start()
+    recorder.see("Clip 1 of", "NOT RECORDING")
+    recorder.click()
+    recorder.see("Clip 1 of", "[space] done")
+    word = made(0.6, 0.6, 500, 3000)[0]
+    recorder.play(desk=word, webcam=word)
+    recorder.click()  # ends the take
+    recorder.see("Clip 1 of", "Saved.")
+    recorder.click()  # goes to the next prompt, and does not start it
+    recorder.see("Clip 2 of", "NOT RECORDING")
+    wait(recorder, 1)
+    recorder.see("Clip 2 of", "NOT RECORDING")
 
 
 @pytest.mark.parametrize(("first", "second"), [(4000, 900), (900, 4000)])
@@ -350,7 +449,7 @@ def test_a_pause_does_not_cut_a_phrase(
     recorder = Recorder(tmp_path, "--session", "s")
     recorders.append(recorder)
     recorder.start()
-    recorder.see("Clip 1 of", "[space] done")
+    recorder.take("Clip 1 of")
     one = made(0.8, 0.5, 440, first, tail=0.7)
     two = made(0.0, 0.6, 880, second, tail=1.5)
     # The webcam gets as much sound as the desk, but no phrase.
@@ -375,7 +474,7 @@ def test_a_prompt_without_a_phrase_waits(tmp_path: Path, recorders: list) -> Non
     recorder = Recorder(tmp_path, "--session", "s")
     recorders.append(recorder)
     recorder.start()
-    recorder.see("Clip 1 of", "[space] done")
+    recorder.take("Clip 1 of")
     silence = made(0.0, 0.0, 1, 0, tail=3)[0]
     recorder.play(desk=silence, webcam=silence)
     wait(recorder, 3)
@@ -386,37 +485,75 @@ def test_a_prompt_without_a_phrase_waits(tmp_path: Path, recorders: list) -> Non
     recorder.see("Clip 1 of", "Heard nothing: desk, webcam")
 
 
-def test_a_new_place_waits_and_counts_down(tmp_path: Path, recorders: list) -> None:
+def at_the_first_prompt_across_the_room(
+    tmp_path: Path, recorders: list
+) -> tuple[Recorder, Path, str]:
     prompts = [row for row in ROWS if row[0] == "train"]
     room = next(n for n, row in enumerate(prompts, 1) if row[1] == "across the room")
-    session = seeded(tmp_path, "s", range(1, room - 1))
+    session = seeded(tmp_path, "s", range(1, room))
     recorder = Recorder(tmp_path, "--session", "s")
     recorders.append(recorder)
     recorder.start()
-    recorder.see(f"Clip {room - 1} of", "[space] done")
+    clip = f"Clip {room} of"
+    recorder.see(clip, "NOT RECORDING", "[click] record", "record in 8 seconds")
+    return recorder, session, clip
+
+
+def test_away_from_the_desk_a_click_starts_at_once(
+    tmp_path: Path, recorders: list
+) -> None:
+    recorder, session, clip = at_the_first_prompt_across_the_room(tmp_path, recorders)
+    started = time.monotonic()
+    recorder.click()
+    recorder.see(clip, "[space] done")
+    assert time.monotonic() - started < 3
+    assert b"Starts in" not in recorder.output
     word = made(0.5, 0.6, 500, 3000, tail=1.5)
     recorder.play(desk=word[0], webcam=word[0])
-    recorder.see("Next: stand across the room", "[space] then")
-    wait(recorder, 2)
-    recorder.see("Next: stand across the room", "[space] then")
+    recorder.see(clip, "Saved.")
+    check_clip(session, clips.read_session(session)[-1], word[1])
+
+
+def test_away_from_the_desk_space_starts_after_a_countdown(
+    tmp_path: Path, recorders: list
+) -> None:
+    recorder, session, clip = at_the_first_prompt_across_the_room(tmp_path, recorders)
     recorder.press(" ")
     started = time.monotonic()
     recorder.see("Starts in 8")
     # Sound during the walk is not part of the take.
     steps = made(0.2, 0.6, 300, 3000, tail=1.5)[0]
     recorder.play(desk=steps, webcam=steps)
-    recorder.see(f"Clip {room} of", "[space] done")
+    recorder.see(clip, "[space] done")
     assert 7 < time.monotonic() - started < 11
-    wait(recorder, 1)
-    recorder.see(f"Clip {room} of", "[space] done")
+    word = made(0.5, 0.6, 500, 3000, tail=1.5)
     recorder.play(desk=word[0], webcam=word[0])
-    recorder.see(f"Clip {room} of", "Saved.")
+    recorder.see(clip, "Saved.")
     check_clip(session, clips.read_session(session)[-1], word[1])
-    # r is pressed at the keyboard, so the walk comes again.
+    # A retake waits for a press too.
     recorder.press("r")
-    recorder.see("Next: stand across the room", "[space] then")
+    recorder.see(clip, "NOT RECORDING", "record in 8 seconds")
     recorder.press("q")
     assert recorder.end() == 0
+
+
+@pytest.mark.parametrize("end", ["q", signal.SIGTERM])
+def test_the_mouse_reports_are_off_after_the_end(
+    tmp_path: Path, recorders: list, end: str | int
+) -> None:
+    recorder = Recorder(tmp_path)
+    recorders.append(recorder)
+    recorder.start()
+    recorder.see("Clip 1 of", "NOT RECORDING")
+    for on in (b"\x1b[?1000h", b"\x1b[?1006h"):
+        assert on in recorder.output
+    if isinstance(end, str):
+        recorder.press(end)
+    else:
+        recorder.process.send_signal(end)
+    assert recorder.end() == 0
+    for mode in (b"\x1b[?1000", b"\x1b[?1006"):
+        assert recorder.output.rfind(mode + b"l") > recorder.output.rfind(mode + b"h")
 
 
 @pytest.mark.parametrize("width", [80, 200])
@@ -445,7 +582,7 @@ def test_a_retake_that_nobody_hears_keeps_the_saved_take(
     recorder = Recorder(tmp_path, "--session", "s")
     recorders.append(recorder)
     recorder.start()
-    recorder.see("Clip 1 of", "[space] done")
+    recorder.take("Clip 1 of")
     word = made(0.6, 0.6, 500, 3000)[0]
     recorder.play(desk=word, webcam=word)
     recorder.press(" ")
@@ -453,7 +590,7 @@ def test_a_retake_that_nobody_hears_keeps_the_saved_take(
     session = tmp_path / "data" / "clips" / "s"
     saved = {p: p.read_bytes() for p in session.rglob("*") if p.is_file()}
     recorder.press("r")
-    recorder.see("Clip 1 of", "[space] done")
+    recorder.take("Clip 1 of")
     recorder.press(" ")
     recorder.see("Heard nothing: desk, webcam", "The earlier take stays.")
     recorder.press("q")
@@ -467,7 +604,7 @@ def test_a_test_session_has_a_clip_of_every_microphone(
     recorder = Recorder(tmp_path, "--role", "test", "--session", "s")
     recorders.append(recorder)
     recorder.start()
-    recorder.see("Clip 1 of", "[space] done")
+    recorder.take("Clip 1 of")
     # The webcam gets the word too quietly to be found.
     clear, quiet = made(0.8, 0.6, 500, 3000), made(0.8, 0.6, 700, 60)
     recorder.play(desk=clear[0], webcam=quiet[0])
@@ -491,7 +628,7 @@ def test_the_command_to_continue_names_the_data_folder(
     recorder = Recorder(tmp_path, "--data", str(data), "--role", "test")
     recorders.append(recorder)
     recorder.start()
-    recorder.see("Clip 1 of", "[space] done")
+    recorder.take("Clip 1 of")
     word = made(0.6, 0.6, 500, 3000)[0]
     recorder.play(desk=word, webcam=word)
     recorder.press(" ")
@@ -532,7 +669,7 @@ def test_a_quiet_end_of_the_word_is_kept_on_a_noisy_microphone(
     recorder = Recorder(tmp_path, "--role", role, "--session", "s")
     recorders.append(recorder)
     recorder.start()
-    recorder.see("Clip 1 of", "[space] done")
+    recorder.take("Clip 1 of")
 
     def heard(seed: int, noise: float) -> bytes:
         """A word from 0.8 s to 1.6 s: a loud part, then a quiet one."""
@@ -566,7 +703,7 @@ def test_a_take_waits_for_a_microphone_that_is_behind(
     recorder = Recorder(tmp_path, "--role", "test", "--session", "s")
     recorders.append(recorder)
     recorder.start()
-    recorder.see("Clip 1 of", "[space] done")
+    recorder.take("Clip 1 of")
     (desk, desk_tone), (webcam, webcam_tone) = (
         made(0.8, 0.6, 500, 3000, tail=1.4),
         made(0.8, 0.6, 700, 3000, tail=1.4),
@@ -588,7 +725,7 @@ def test_a_microphone_that_stops_during_a_take_ends_the_program(
     recorder = Recorder(tmp_path, "--role", "test", "--session", "s")
     recorders.append(recorder)
     recorder.start()
-    recorder.see("Clip 1 of", "[space] done")
+    recorder.take("Clip 1 of")
     (recorder.sounds / "node.webcam.stall").write_text("60")
     recorder.play(desk=made(0.8, 0.6, 500, 3000, tail=1.4)[0])
     assert recorder.end() == 1

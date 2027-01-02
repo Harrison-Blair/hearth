@@ -32,7 +32,10 @@ MARGIN = 0.5  # seconds of sound that a clip keeps before and after the phrase
 KEPT = 60 * clips.RATE * 2  # bytes: a take keeps its last 60 seconds
 STALL = 3.0  # seconds without sound after which an arecord counts as stopped
 AGREE = 0.15  # seconds that the times of the same phrase can differ between microphones
+MOUSE_ON, MOUSE_OFF = "\x1b[?1000h\x1b[?1006h", "\x1b[?1006l\x1b[?1000l"
+CLICK = "\x1b[<0;"  # the terminal sends this for the left button, and M or m at the end
 PAUSE = 1.0  # seconds of silence that end a take; a shorter pause is inside the phrase
+PRESS = 0.4  # seconds until the sound of a key or the mouse is over
 SHOWN = 2.0  # seconds that the result of a take stays on the screen
 WALK = 8  # seconds to walk to another place
 # Without these, a node that is gone means the default microphone, with no error.
@@ -162,7 +165,9 @@ def connected() -> list[tuple[str, str]]:
 
 
 def listen(microphones: list[Microphone], seconds: float, keys: bool) -> str:
-    """Read the microphones for `seconds`. With `keys`, return early with a pressed key."""
+    """Read the microphones for `seconds`. With `keys`, return early with a pressed key,
+    or with "click".
+    """
     end = time.monotonic() + seconds
     while (left := end - time.monotonic()) > 0:
         sources = [m.fd for m in microphones] + ([sys.stdin.fileno()] if keys else [])
@@ -173,7 +178,10 @@ def listen(microphones: list[Microphone], seconds: float, keys: bool) -> str:
             elif time.monotonic() - microphone.heard_at > STALL:
                 sys.exit(f"arecord for {microphone.name} stopped sending sound.")
         if sys.stdin.fileno() in ready:
-            return os.read(sys.stdin.fileno(), 1).decode(errors="replace").lower()
+            text = os.read(sys.stdin.fileno(), 64).decode(errors="replace")
+            if text.startswith(CLICK):
+                return "click" if "M" in text else ""
+            return text[0].lower()
     return ""
 
 
@@ -212,6 +220,7 @@ def wait_for_key(
     done: Callable[[], bool] = lambda: False,
 ) -> str:
     """Show `lines` and the live levels until one of `keys` is pressed or `done`.
+    With a space in `keys`, a click counts too.
 
     Return the key, or "" if `done` ended the wait.
     """
@@ -219,7 +228,7 @@ def wait_for_key(
         levels = "   ".join(f"{m.name} {m.bars()}" for m in microphones)
         draw([*lines[:-1], "", levels, lines[-1]])
         key = listen(microphones, 0.1, keys=True)
-        if key and key in keys:
+        if key and (key in keys or key == "click" and " " in keys):
             return key
     return ""
 
@@ -269,18 +278,18 @@ def finished(microphones: list[Microphone]) -> bool:
     return bool(trailing) and min(trailing) >= PAUSE
 
 
-def walk(microphones: list[Microphone], place: str) -> bool:
-    """Wait for space, then give USER time to get to `place`. False to stop."""
-    width = shutil.get_terminal_size().columns
-    head = [f"Next: {PLACES[place].lower()}", "", *big(place, width)]
-    screen = [*head, f"[space] then {WALK} seconds to get there   [q] stop"]
-    if wait_for_key(microphones, screen, " q") == "q":
-        return False
-    for left in range(WALK, 0, -1):
-        screen = [*head, f"Starts in {left}", "[q] stop"]
-        if wait_for_key(microphones, screen, "q", after(1)) == "q":
-            return False
-    return True
+def ready(microphones: list[Microphone], head: list[str], away: bool) -> bool:
+    """Wait until USER starts the take. False to stop."""
+    space = f"[space] record in {WALK} seconds" if away else "[space] record"
+    screen = [*head, "", "NOT RECORDING", f"[click] record   {space}   [q] stop"]
+    key = wait_for_key(microphones, screen, " q")
+    # The mouse can be with USER. The keyboard is at the desk, so give time to walk.
+    if key == " " and away:
+        for left in range(WALK, 0, -1):
+            screen = [*head, "", f"Starts in {left}", "[q] stop"]
+            if wait_for_key(microphones, screen, "q", after(1)) == "q":
+                return False
+    return key != "q"
 
 
 def check(microphones: list[Microphone]) -> list[Microphone]:
@@ -385,14 +394,9 @@ def record(
     microphones: list[Microphone], session: Path, role: str, prompts: list[list[str]]
 ) -> None:
     done = {clips.clip_number(line["file"]) for line in clips.read_session(session)}
-    here = "desk"  # where the keyboard is
     for number, (place, manner, text) in enumerate(prompts, start=1):
         if number in done:
             continue
-        if place != here:
-            if not walk(microphones, place):
-                return
-            here = place
         width = shutil.get_terminal_size().columns
         head = [
             f"Clip {number} of {len(prompts)}          {PLACES[place]}",
@@ -405,14 +409,20 @@ def record(
         kind = "wake" if text == WAKE_WORD else "other"
         line = {"role": role, "kind": kind, "text": text, "place": place}
         while True:
+            if not ready(microphones, head, place != "desk"):
+                return
+            # The sound of the press itself must not get into the take.
+            listen(microphones, PRESS, keys=False)
             start_take(microphones)
-            screen = [*head, "[space] done   [r] again   [q] stop"]
+            # A second press, as of a double click, must not end the take.
+            termios.tcflush(sys.stdin, termios.TCIFLUSH)
+            screen = [*head, "", "RECORDING", "[space] done   [r] again   [q] stop"]
             key = wait_for_key(
                 microphones, screen, " rq", lambda: finished(microphones)
             )
-            if key == " ":
+            if key in (" ", "click"):
                 listen(microphones, MARGIN, keys=False)
-            if key in (" ", ""):
+            if key in (" ", "click", ""):
                 missed, best = store(microphones, session, number, line)
                 result = f"Heard nothing: {', '.join(missed)}" if missed else "Saved."
                 if best:
@@ -430,12 +440,9 @@ def record(
                 heard = len(missed) < len(microphones)
                 shown = after(SHOWN if heard else float("inf"))
                 key = wait_for_key(microphones, screen, " rq", shown)
-                if key in (" ", ""):
+                if key in (" ", "click", ""):
                     break
             if key == "q":
-                return
-            # r: USER is at the keyboard now, so give time to walk back.
-            if place != "desk" and not walk(microphones, place):
                 return
 
 
@@ -483,6 +490,7 @@ def main() -> None:
     microphones: list[Microphone] = []
     try:
         tty.setcbreak(sys.stdin)
+        print(MOUSE_ON, end="")
         for node, short in found:
             microphones.append(Microphone(node, short))
         if heard := check(microphones):
@@ -493,7 +501,8 @@ def main() -> None:
         for microphone in microphones:
             microphone.process.terminate()
         # This fails if the terminal is closed, so it comes after the rest.
-        termios.tcsetattr(sys.stdin, termios.TCSADRAIN, terminal)
+        print(MOUSE_OFF, end="", flush=True)
+        termios.tcsetattr(sys.stdin, termios.TCSAFLUSH, terminal)
         if session.exists():
             print(f"\nSession {name} is in {session}")
             command = ["uv", "run", "record.py", "--role", args.role, "--session", name]

@@ -48,16 +48,23 @@ word and leaves out each microphone that hears nothing. Then it shows 140 prompt
 Each prompt shows the text to say, and below it how to say it, both in large
 letters.
 
-A take ends by itself 1 second after you stop speaking. The result stays on the
-screen for 2 seconds, and then the next prompt comes. When the place changes, for
-example from the desk to across the room, press space, then walk there. The take
-starts after 8 seconds.
+No take starts by itself. Click the left mouse button or press space, wait until the
+screen says `RECORDING`, then speak. The take ends by itself 1 second after you stop
+speaking. The result stays on the screen for 2 seconds, and then the next prompt
+comes.
+
+For a prompt away from the desk, go to the place that the screen names. A click
+starts the take at once, so take a wireless mouse with you. Space starts the take
+after 8 seconds, so you have time to walk from the keyboard.
 
 | Key | Effect |
 | --- | --- |
-| space | End the take now, or go to the next prompt |
+| space or click | Start the take, end it now, or go to the next prompt |
 | r | Record this prompt again |
 | q | Stop. The clips you have are kept |
+
+While the recorder runs, the terminal sends the mouse to it. To select text, hold
+Shift in most terminals.
 
 A cough or another noise also ends a take. Press r while the result is on the
 screen.
