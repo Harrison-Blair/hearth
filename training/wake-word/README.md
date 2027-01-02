@@ -23,6 +23,7 @@ You need:
 - [uv](https://docs.astral.sh/uv/).
 - `arecord` with the `pipewire` device, and `pw-dump` and `pw-play`. On Ubuntu,
   the packages are `alsa-utils`, `pipewire-alsa` and `pipewire-bin`.
+- To train, `rubberband`. On Ubuntu, the package is `rubberband-cli`.
 
 To record and to train, on a computer with an AMD Radeon RX 9070 XT:
 
@@ -177,6 +178,10 @@ It downloads about 48 hours of TV, music, speeches and podcasts to
 Without access to the podcasts, run `uv run train.py media --without-podcasts`.
 
 ### 4. Train the model
+
+The training also gets a faster and a slower copy of each synthetic wake word and
+similar phrase, from half to 2.5 times the length. Without them, the model misses slow
+words.
 
 A model without your clips, which can go into the repository. Train it to a new
 file in the data folder, because `train.py` never replaces a file:
