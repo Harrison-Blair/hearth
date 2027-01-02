@@ -27,19 +27,19 @@ fn scores(length: usize, at_limit: &[usize]) -> impl Iterator<Item = f32> {
 }
 
 #[test]
-fn a_new_wake_needs_two_seconds_below_the_limit() {
-    assert_eq!(wakes(scores(60, &[0, 25])), [0]);
-    assert_eq!(wakes(scores(60, &[0, 26])), [0, 26]);
+fn a_new_wake_needs_more_than_four_scores_below_the_limit() {
+    assert_eq!(wakes(scores(20, &[0, 4])), [0]);
+    assert_eq!(wakes(scores(20, &[0, 5])), [0, 5]);
     // The time counts from the last score at the limit, not from the last wake.
-    assert_eq!(wakes(scores(90, &[3, 20, 40, 65])), [3]);
-    assert_eq!(wakes(scores(90, &[3, 20, 40, 66])), [3, 66]);
+    assert_eq!(wakes(scores(20, &[3, 6, 9, 13])), [3]);
+    assert_eq!(wakes(scores(20, &[3, 6, 9, 14])), [3, 14]);
 }
 
 #[test]
 fn the_sound_can_come_in_pieces_of_any_length() {
-    let sound = calcifer_at(&[0.5, 2.0, 5.5], 7.0);
+    let sound = calcifer_at(&[0.5, 2.0, 3.5], 5.0);
     // The model takes steps of 1280 samples.
-    for length in [320, 3000] {
+    for length in [160, 3000] {
         let mut detector = Detector::load(&model()).unwrap();
         let mut heard = Vec::new();
         for (index, piece) in sound.chunks(length).enumerate() {
@@ -47,10 +47,12 @@ fn the_sound_can_come_in_pieces_of_any_length() {
                 heard.push((index * length + piece.len()) as f32 / 16_000.0);
             }
         }
-        assert_eq!(heard.len(), 2, "{length}: {heard:?}");
+        assert_eq!(heard.len(), 3, "{length}: {heard:?}");
         // The word takes 0.65 s.
-        assert!((1.0..1.8).contains(&heard[0]), "{length}: {heard:?}");
-        assert!((6.0..6.8).contains(&heard[1]), "{length}: {heard:?}");
+        for (time, start) in heard.iter().zip([0.5, 2.0, 3.5]) {
+            let delay = time - start;
+            assert!((0.5..1.3).contains(&delay), "{length}: {heard:?}");
+        }
     }
 }
 

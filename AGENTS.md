@@ -91,7 +91,7 @@ cargo run -q --release --bin hearth-wake
 
 Say "calcifer". The program shows a line with the time and plays a tone. It listens to
 the default microphone of the system and plays on the default output, and follows both
-when they change. A new tone needs 2 seconds without the word. Ctrl-C ends it. It needs
+when they change. A new tone needs about 0.3 seconds without the word. Ctrl-C ends it. It needs
 no server, uses no network and saves no sound.
 
 The model is `models/calcifer.onnx`, found from the folder where the program starts. The

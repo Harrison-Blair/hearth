@@ -9,8 +9,8 @@ pub const SAMPLE_RATE: u32 = livekit_wakeword::SAMPLE_RATE as u32;
 
 /// The training moves the limit of each model to this score.
 const LIMIT: f32 = 0.5;
-/// 2 seconds of scores, one for each 80 ms.
-const PAUSE: u64 = 25;
+/// 0.32 seconds of scores, one for each 80 ms.
+const PAUSE: u64 = 4;
 
 /// Finds the word in a stream of sound.
 pub struct Detector {
@@ -50,7 +50,7 @@ impl Detector {
     }
 }
 
-/// Counts a word once: a new wake needs 2 seconds of scores below the limit.
+/// Counts a word once: a new wake needs 0.32 seconds of scores below the limit.
 pub struct Wakes {
     /// Scores from the last one at the limit to this one.
     gap: u64,

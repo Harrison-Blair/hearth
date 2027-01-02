@@ -105,20 +105,20 @@ fn assert_tone(sound: &[f32]) {
 #[test]
 fn each_wake_gives_a_line_and_a_tone() {
     let folder = tempfile::tempdir().unwrap();
-    // The words at 2 and 3.5 s come too soon after the one before.
-    let sound = calcifer_at(&[0.5, 2.0, 3.5, 7.5], 8.5);
+    let sound = calcifer_at(&[0.5, 2.0, 3.5], 4.5);
     let devices = Devices::new(folder.path(), sound);
     let program = Running::start(&devices);
 
     assert_eq!(program.line(), LISTENING);
-    assert_wake(&program.line());
-    assert_wake(&program.line());
+    for _ in 0..3 {
+        assert_wake(&program.line());
+    }
 
     thread::sleep(Duration::from_secs(1));
     let (lines, errors) = program.end();
     assert_eq!((lines, errors), (Vec::new(), String::new()));
     let played = devices.played();
-    assert_eq!(played.len(), 2);
+    assert_eq!(played.len(), 3);
     played.iter().for_each(|sound| assert_tone(sound));
     // The program saves nothing.
     let files = fs::read_dir(folder.path()).unwrap();
@@ -130,8 +130,26 @@ fn each_wake_gives_a_line_and_a_tone() {
         "models",
         "speakers",
         "speakers.0001",
+        "speakers.0002",
     ];
     assert_eq!(files, devices);
+}
+
+#[test]
+fn a_slow_word_gives_one_line_and_one_tone() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut sound = vec![0; 8_000];
+    sound.extend(word("calcifer-slow"));
+    sound.extend([0; 16_000]);
+    let devices = Devices::new(folder.path(), sound);
+    let program = Running::start(&devices);
+    assert_eq!(program.line(), LISTENING);
+
+    assert_wake(&program.line());
+
+    thread::sleep(Duration::from_secs(2));
+    assert_eq!(program.end(), (Vec::new(), String::new()));
+    assert_eq!(devices.played().len(), 1);
 }
 
 #[test]
