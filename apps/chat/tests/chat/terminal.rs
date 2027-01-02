@@ -634,6 +634,30 @@ async fn a_line_that_waits_is_gone_after_a_signal() {
     }
 }
 
+/// The reader of the output can end before the chat.
+#[tokio::test]
+async fn a_line_that_waits_is_gone_after_a_failed_output() {
+    let (model, mut replies) = Model::by_hand().await;
+    let (reader, writer) = io::pipe().unwrap();
+    let mut terminal = Terminal::start_with(&model, |command| {
+        command.stdout(writer);
+    });
+    terminal.type_keys("one\r");
+    let reply = replies.next().await;
+    // The chat itself takes the first two lines before it needs them.
+    terminal.type_keys("two\rthree\recho four\r");
+    terminal.see("echo four").await;
+    sleep(Duration::from_millis(100)).await;
+    assert!(terminal.has_input());
+    drop(reader);
+    reply.send(piece("full")).unwrap();
+    reply.send(finish()).unwrap();
+    drop(reply);
+    terminal.see("Broken pipe").await;
+    terminal.ends_with(1).await;
+    assert!(!terminal.has_input());
+}
+
 /// A shell starts the chat, because without one the terminal cannot stop a program.
 #[tokio::test]
 async fn ctrl_z_and_ctrl_space_do_nothing() {

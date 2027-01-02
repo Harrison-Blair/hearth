@@ -46,6 +46,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         Input::Lines(read_lines())
     };
     let result = chat(&runtime, &client, input);
+    if result.is_err() {
+        terminal::delete_input();
+    }
     // A plain drop waits for a name lookup that still runs.
     runtime.shutdown_background();
     result

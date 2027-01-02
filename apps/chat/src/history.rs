@@ -35,7 +35,8 @@ impl History {
             role: "assistant",
             content: answer.text,
         });
-        // Each request contains the one before it, so a complete one has more tokens.
+        // Each request contains the one before it, so a complete one has more tokens. A long
+        // question can hide a loss, because the count still grows. Ollama tells no more.
         let part_dropped =
             answer.prompt_tokens.is_some() && answer.prompt_tokens <= self.prompt_tokens;
         self.prompt_tokens = self.prompt_tokens.max(answer.prompt_tokens);
