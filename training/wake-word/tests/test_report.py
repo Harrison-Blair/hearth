@@ -22,6 +22,7 @@ def line(kind: str, place: str, microphone: str) -> dict:
         "microphone": microphone,
         "start": 0.8,
         "end": 1.6,
+        "session": "s",
     }
 
 
@@ -49,12 +50,25 @@ def test_recorded_clips_for_each_place_microphone_and_model() -> None:
         },
     )
     assert text == [
-        "across the room, desk, heard: with 0 of 1, without 0 of 1",
-        "at the desk, desk, heard: with 2 of 2, without 1 of 2",
-        "at the desk, webcam, heard: with 1 of 1, without 0 of 1",
-        "at the desk, desk, false wakes on other phrases: with 1 of 2, without 2 of 2",
+        "s, across the room, desk, heard: with 0 of 1, without 0 of 1",
+        "s, at the desk, desk, heard: with 2 of 2, without 1 of 2",
+        "s, at the desk, webcam, heard: with 1 of 1, without 0 of 1",
+        "s, at the desk, desk, false wakes on other phrases: with 1 of 2, without 2 of 2",
     ]
     assert report.recorded_report([], {}) == ["There is no recorded test session yet."]
+
+
+def test_each_test_session_is_reported_on_its_own(tmp_path) -> None:
+    for name, role in (("old", "test"), ("new", "test"), ("own", "train")):
+        row = line("wake", "at the desk", "desk") | {"role": role, "text": "x"}
+        sound = np.zeros(2 * clips.RATE, np.int16)
+        clips.write_clips(clips.session_dir(tmp_path, name), 1, [(row, sound)])
+    lines, _ = report.recorded_clips(tmp_path)
+    # The sessions come in the order of their names: "new" is heard, "old" is not.
+    assert report.recorded_report(lines, {"model": [scores(15), scores()]}) == [
+        "new, at the desk, desk, heard: model 1 of 1",
+        "old, at the desk, desk, heard: model 0 of 1",
+    ]
 
 
 def test_heard_from_the_start_until_one_second_after_the_end() -> None:
@@ -193,8 +207,8 @@ report.main()
     text = start()
     a, b = data / "calcifer.onnx", data / "baseline.onnx"
     for expected in (
-        f"at the desk, desk, heard: {a} 2 of 3, {b} 1 of 3",
-        f"at the desk, desk, false wakes on other phrases: {a} 1 of 2, {b} 1 of 2",
+        f"day2, at the desk, desk, heard: {a} 2 of 3, {b} 1 of 3",
+        f"day3, at the desk, desk, false wakes on other phrases: {a} 1 of 2, {b} 1 of 2",
         "heard: 2 of 3\n",
         "false wakes on other phrases: 1 of 2\n",
         "2 false wakes in 0.0 hours\n",

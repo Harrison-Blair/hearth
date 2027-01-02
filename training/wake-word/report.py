@@ -31,12 +31,12 @@ def heard(scores: np.ndarray, start: float, end: float) -> bool:
 
 
 def recorded_clips(data: Path) -> tuple[list[dict], list[clips.Samples]]:
-    """The lines and the sounds of all sessions with the role test."""
+    """The lines, each with its session, and the sounds of all test sessions."""
     lines, sounds = [], []
     for path in sorted((data / "clips").glob("*/clips.jsonl")):
         for line in clips.read_session(path.parent):
             if line["role"] == "test":
-                lines.append(line)
+                lines.append(line | {"session": path.parent.name})
                 sound = clips.read_wav(path.parent / line["file"])
                 sounds.append(padded(sound, line["end"]))
     return lines, sounds
@@ -45,14 +45,14 @@ def recorded_clips(data: Path) -> tuple[list[dict], list[clips.Samples]]:
 def recorded_report(
     lines: list[dict], scores: dict[str, list[np.ndarray]]
 ) -> list[str]:
-    """One line for each place and microphone, with the numbers of each model."""
+    """One line for each session, place and microphone, with each model's numbers."""
     if not lines:
         return ["There is no recorded test session yet."]
     total = Counter()
     good = {model: Counter() for model in scores}
     for i, line in enumerate(lines):
         wake = line["kind"] == "wake"
-        row = (not wake, line["place"], line["microphone"])
+        row = (line["session"], not wake, line["place"], line["microphone"])
         total[row] += 1
         for model, all_scores in scores.items():
             if wake:
@@ -61,12 +61,12 @@ def recorded_report(
                 good[model][row] += train.wakes(all_scores[i], LIMIT) > 0
     text = []
     for row in sorted(total):
-        other, place, microphone = row
+        session, other, place, microphone = row
         what = "false wakes on other phrases" if other else "heard"
         numbers = ", ".join(
             f"{model} {good[model][row]} of {total[row]}" for model in scores
         )
-        text.append(f"{place}, {microphone}, {what}: {numbers}")
+        text.append(f"{session}, {place}, {microphone}, {what}: {numbers}")
     return text
 
 

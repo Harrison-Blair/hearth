@@ -197,7 +197,7 @@ uv run report.py ../../data/wake-word/models/own.onnx \
   --compare ../../models/calcifer.onnx
 ```
 
-It prints how many words of each test session each model heard, and the results on
+It prints how many words each model heard, for each test session, and the results on
 synthetic voices and the false wakes in the second half of the background sound for
 the first model. It needs steps 2 and 3. It writes no file.
 
