@@ -1,0 +1,190 @@
+train | desk | normally | calcifer
+train | desk | quietly | calcifer
+train | desk | loudly | calcium
+train | desk | normally, fast | calcifer
+train | desk | quietly, slowly | calcifer
+train | desk | normally, slowly | crucifer
+train | desk | loudly, fast | calcifer
+train | desk | quietly, fast | calcifer
+train | desk | normally | conifer
+train | desk | quietly | calcifer
+train | desk | loudly | calcifer
+train | desk | normally, fast | the cypher
+train | desk | quietly, slowly | calcifer
+train | desk | normally, slowly | calcifer
+train | desk | loudly, fast | calculator
+train | desk | quietly, fast | calcifer
+train | desk | normally | calcifer
+train | desk | quietly | call the surfer
+train | desk | loudly | calcifer
+train | desk | normally, fast | calcifer
+train | desk | quietly, slowly | Kelsey is here
+train | desk | normally, slowly | calcifer
+train | desk | loudly, fast | calcifer
+train | desk | quietly, fast | turn off the lights
+train | desk | normally | calcifer
+train | desk | quietly | calcifer
+train | desk | loudly | play some music
+train | desk | normally, fast | calcifer
+train | desk | quietly, slowly | calcifer
+train | desk | normally, slowly | what is the weather today
+train | desk | loudly, fast | calcifer
+train | desk | quietly, fast | calcifer
+train | desk | normally | add milk to the shopping list
+train | desk | quietly | calcifer
+train | desk | loudly | calcifer
+train | desk | normally, fast | remind me to call mom
+train | desk | quietly, slowly | calcifer
+train | desk | normally, slowly | calcifer
+train | desk | loudly, fast | open the garage door
+train | desk | quietly, fast | calcifer
+train | desk | normally | calcifer
+train | desk | quietly | is it going to rain
+train | desk | loudly | calcifer
+train | desk | normally, fast | calcifer
+train | desk | quietly, slowly | wake me at seven
+train | desk | normally, slowly | calcifer
+train | desk | loudly, fast | calcifer
+train | desk | quietly, fast | I will be there in a minute
+train | desk | normally | calcifer
+train | desk | quietly | calcifer
+train | desk | loudly | can you pass me the salt
+train | desk | normally, fast | calcifer
+train | desk | quietly, slowly | calcifer
+train | desk | normally, slowly | the cat is on the table
+train | desk | loudly, fast | calcifer
+train | desk | quietly, fast | calcifer
+train | desk | normally | where did I put my keys
+train | desk | quietly | calcifer
+train | desk | loudly | calcifer
+train | desk | normally, fast | see you tomorrow
+train | across the room | normally | calcifer
+train | across the room | quietly | calcifer
+train | across the room | loudly | calcifer
+train | across the room | normally, fast | lucifer
+train | across the room | quietly, slowly | calcifer
+train | across the room | normally, slowly | calcifer
+train | across the room | loudly, fast | calcifer
+train | across the room | quietly, fast | call Christopher
+train | across the room | normally | calcifer
+train | across the room | quietly | calcifer
+train | across the room | loudly | calcifer
+train | across the room | normally, fast | Jennifer
+train | across the room | quietly, slowly | calcifer
+train | across the room | normally, slowly | calcifer
+train | across the room | loudly, fast | calcifer
+train | across the room | quietly, fast | chalk it up
+train | across the room | normally | calcifer
+train | across the room | quietly | calcifer
+train | across the room | loudly | calcifer
+train | across the room | normally, fast | alright, so far
+train | across the room | quietly, slowly | calcifer
+train | across the room | normally, slowly | calcifer
+train | across the room | loudly, fast | calcifer
+train | across the room | quietly, fast | set a timer for ten minutes
+train | across the room | normally | calcifer
+train | across the room | quietly | calcifer
+train | across the room | loudly | calcifer
+train | across the room | normally, fast | turn the volume down
+train | across the room | quietly, slowly | calcifer
+train | across the room | normally, slowly | calcifer
+train | across the room | loudly, fast | calcifer
+train | across the room | quietly, fast | good morning
+train | across the room | normally | calcifer
+train | across the room | quietly | calcifer
+train | across the room | loudly | calcifer
+train | across the room | normally, fast | next song please
+train | across the room | quietly, slowly | calcifer
+train | across the room | normally, slowly | calcifer
+train | across the room | loudly, fast | calcifer
+train | across the room | quietly, fast | did you see the game last night
+train | across the room | normally | calcifer
+train | across the room | quietly | calcifer
+train | across the room | loudly | calcifer
+train | across the room | normally, fast | that was a close one
+train | across the room | quietly, slowly | calcifer
+train | across the room | normally, slowly | calcifer
+train | across the room | loudly, fast | I need a cup of coffee
+train | door | normally | calcifer
+train | door | quietly | calcifer
+train | door | loudly | calcifer
+train | door | normally, fast | calcifer
+train | door | quietly, slowly | calcified
+train | door | normally, slowly | calcifer
+train | door | loudly, fast | calcifer
+train | door | quietly, fast | calcifer
+train | door | normally | classifier
+train | door | quietly | calcifer
+train | door | loudly | calcifer
+train | door | normally, fast | calcifer
+train | door | quietly, slowly | can you see her
+train | door | normally, slowly | calcifer
+train | door | loudly, fast | calcifer
+train | door | quietly, fast | calcifer
+train | door | normally | what time is it
+train | door | quietly | calcifer
+train | door | loudly | calcifer
+train | door | normally, fast | calcifer
+train | door | quietly, slowly | stop the music
+train | door | normally, slowly | calcifer
+train | door | loudly, fast | calcifer
+train | door | quietly, fast | calcifer
+train | door | normally | how far is the airport
+train | door | quietly | calcifer
+train | door | loudly | calcifer
+train | door | normally, fast | calcifer
+train | door | quietly, slowly | dinner is almost ready
+train | door | normally, slowly | calcifer
+train | door | loudly, fast | calcifer
+train | door | quietly, fast | calcifer
+train | door | normally | let us try that again
+test | desk | normally | calcifer
+test | desk | quietly | calcifer
+test | desk | loudly | calcifer
+test | desk | normally, fast | calcifer
+test | desk | quietly, slowly | calcium tablets
+test | desk | normally, slowly | calcifer
+test | desk | loudly, fast | calcifer
+test | desk | quietly, fast | calcifer
+test | desk | normally | calcifer
+test | desk | quietly | a calcified shell
+test | desk | loudly | calcifer
+test | desk | normally, fast | calcifer
+test | desk | quietly, slowly | calcifer
+test | desk | normally, slowly | calcifer
+test | desk | loudly, fast | the classifier is done
+test | desk | quietly, fast | calcifer
+test | desk | normally | calcifer
+test | desk | quietly | calcifer
+test | desk | loudly | calcifer
+test | desk | normally, fast | what is on my calendar
+test | desk | quietly, slowly | calcifer
+test | desk | normally, slowly | calcifer
+test | desk | loudly, fast | calcifer
+test | desk | quietly, fast | calcifer
+test | desk | normally | I am going to bed
+test | across the room | normally | calcifer
+test | across the room | quietly | calcifer
+test | across the room | loudly | calcifer
+test | across the room | normally, fast | calcifer
+test | across the room | quietly, slowly | Lucifer the cat
+test | across the room | normally, slowly | calcifer
+test | across the room | loudly, fast | calcifer
+test | across the room | quietly, fast | calcifer
+test | across the room | normally | calcifer
+test | across the room | quietly | call Jennifer
+test | across the room | loudly | calcifer
+test | across the room | normally, fast | calcifer
+test | across the room | quietly, slowly | calcifer
+test | across the room | normally, slowly | calcifer
+test | across the room | loudly, fast | pause the movie
+test | across the room | quietly, fast | calcifer
+test | across the room | normally | calcifer
+test | across the room | quietly | calcifer
+test | across the room | loudly | calcifer
+test | across the room | normally, fast | turn on the fan
+test | across the room | quietly, slowly | calcifer
+test | across the room | normally, slowly | calcifer
+test | across the room | loudly, fast | calcifer
+test | across the room | quietly, fast | calcifer
+test | across the room | normally | thank you very much

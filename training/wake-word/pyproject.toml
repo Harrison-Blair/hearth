@@ -1,0 +1,85 @@
+[project]
+name = "hearth-wake-word"
+version = "0.1.0"
+description = "Train the calcifer wake word"
+requires-python = "==3.13.*"
+dependencies = [
+    "livekit-wakeword==2.2.0",
+    "numpy==2.5.5",
+]
+
+[dependency-groups]
+dev = ["pyright", "pytest", "ruff"]
+train = [
+    "livekit-wakeword[train]==2.2.0",
+    "livekit-wakeword-bench==0.1.4",
+    "numba==0.68.1",
+    # torch asks for the kernels of every AMD card. These are for the two on this PC:
+    # the RX 9070 XT (gfx1201) and the graphics of the processor (gfx1036).
+    "rocm[libraries,device-gfx1201,device-gfx1036]==10.2.0",
+    "rocm-sdk-core==10.2.0",
+    "rocm-sdk-libraries==10.2.0",
+    "rocm-sdk-device-gfx1036==10.2.0",
+    "rocm-sdk-device-gfx1201==10.2.0",
+    "torch==2.16.0+rocm10.2",
+    "torchaudio==2.11.1+cpu",
+    "triton-rocm==3.9.0",
+]
+
+[tool.uv]
+package = false
+# The ROCm build of torch exists for this platform only.
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+# Other packages also ask for torch. They must get the same builds.
+override-dependencies = [
+    "rocm[libraries,device-gfx1201,device-gfx1036]==10.2.0",
+    "torch==2.16.0+rocm10.2",
+    "torchaudio==2.11.1+cpu",
+    "triton-rocm==3.9.0",
+]
+
+# torchaudio asks for another torch, so install it without its dependencies.
+[[tool.uv.dependency-metadata]]
+name = "torchaudio"
+version = "2.11.1+cpu"
+requires-dist = []
+
+# PyPI has none of the ROCm packages that torch needs, so they are direct packages here.
+[tool.uv.sources]
+rocm = { index = "pytorch-rocm" }
+rocm-sdk-core = { index = "pytorch-rocm" }
+rocm-sdk-libraries = { index = "pytorch-rocm" }
+rocm-sdk-device-gfx1036 = { index = "pytorch-rocm" }
+rocm-sdk-device-gfx1201 = { index = "pytorch-rocm" }
+triton-rocm = { index = "pytorch-rocm" }
+torch = { index = "pytorch-rocm" }
+torchaudio = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-rocm"
+url = "https://download.pytorch.org/whl/rocm10.2"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.pyright]
+include = ["."]
+exclude = [".venv"]
+venvPath = "."
+venv = ".venv"
+
+# These two files import the packages of the group `train`, which GitHub does not install.
+[[tool.pyright.executionEnvironments]]
+root = "train.py"
+reportMissingImports = "none"
+
+[[tool.pyright.executionEnvironments]]
+root = "report.py"
+reportMissingImports = "none"
