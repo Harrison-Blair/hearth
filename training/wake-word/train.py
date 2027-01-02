@@ -382,6 +382,9 @@ def keep_private(data: Path) -> None:
     from livekit.wakeword_train import data as tool
 
     tool.CACHE = data / "cache"
+    tool.CACHE.mkdir(parents=True, exist_ok=True)
+    # As for the clips: another data folder can be inside a repository.
+    (tool.CACHE / ".gitignore").write_text("*\n", encoding="utf-8")
     datasets.config.HF_DATASETS_CACHE = data / "cache" / "datasets"
 
 

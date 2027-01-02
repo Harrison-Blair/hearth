@@ -180,8 +180,8 @@ Without access to the podcasts, run `uv run train.py media --without-podcasts`.
 ### 4. Train the model
 
 The training also gets a faster and a slower copy of each synthetic wake word and
-similar phrase, from half to 2.5 times the length, but no slower copy is longer than
-1.9 seconds. Without them, the model misses slow words.
+similar phrase, from half to 2.5 times the length. No phrase is slowed to more than 1.9
+seconds, and a longer one is not slowed at all. Without them, the model misses slow words.
 
 A model without your clips, which can go into the repository. Train it to a new
 file in the data folder, because `train.py` never replaces a file:

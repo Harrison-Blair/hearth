@@ -248,7 +248,8 @@ def test_fit(tmp_path, encoders) -> None:
     fit("c.onnx")
     assert (data / "c.onnx").read_bytes() != (data / "a.onnx").read_bytes()
 
-    # All copies of the clips stay in the data folder.
+    # All copies of the clips stay in the data folder, and Git ignores them.
+    assert (data / "cache" / ".gitignore").read_text() == "*\n"
     assert [path for path in home.rglob("*") if path.is_file()] == []
 
 
