@@ -3,6 +3,7 @@
 import os
 import pty
 import select
+import shlex
 import shutil
 import signal
 import subprocess
@@ -481,6 +482,31 @@ def test_a_test_session_has_a_clip_of_every_microphone(
     sound = clips.read_wav(session / webcam["file"])
     at = sound.tobytes().find(quiet[1].tobytes()) / 2 / clips.RATE
     assert webcam["start"] == pytest.approx(at, abs=0.15)
+
+
+def test_the_command_to_continue_names_the_data_folder(
+    tmp_path: Path, recorders: list
+) -> None:
+    data = tmp_path / "other data"
+    recorder = Recorder(tmp_path, "--data", str(data), "--role", "test")
+    recorders.append(recorder)
+    recorder.start()
+    recorder.see("Clip 1 of", "[space] done")
+    word = made(0.6, 0.6, 500, 3000)[0]
+    recorder.play(desk=word, webcam=word)
+    recorder.press(" ")
+    recorder.see("Saved.")
+    recorder.press("q")
+    assert recorder.end() == 0
+    (session,) = (data / "clips").iterdir()
+    command = recorder.output.decode().split("Continue it with: ")[1].splitlines()[0]
+    words = shlex.split(command)
+    assert words[:3] == ["uv", "run", "record.py"]
+    assert dict(zip(words[3::2], words[4::2], strict=True)) == {
+        "--role": "test",
+        "--session": session.name,
+        "--data": str(data),
+    }
 
 
 @pytest.mark.parametrize("number", [signal.SIGHUP, signal.SIGTERM])

@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import select
+import shlex
 import shutil
 import signal
 import subprocess
@@ -495,9 +496,9 @@ def main() -> None:
         termios.tcsetattr(sys.stdin, termios.TCSADRAIN, terminal)
         if session.exists():
             print(f"\nSession {name} is in {session}")
-            print(
-                f"Continue it with: uv run record.py --role {args.role} --session {name}"
-            )
+            command = ["uv", "run", "record.py", "--role", args.role, "--session", name]
+            command += ["--data", str(args.data)]
+            print(f"Continue it with: {shlex.join(command)}")
 
 
 if __name__ == "__main__":
