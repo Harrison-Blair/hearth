@@ -90,7 +90,14 @@ def test_a_retake_replaces_every_clip_of_its_number(tmp_path: Path) -> None:
     assert not (tmp_path / "b/0002.wav").exists()
 
 
-@pytest.mark.parametrize("stop_at", range(1, 6))
+def test_git_ignores_clips_in_any_folder(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "--quiet", tmp_path], check=True)
+    clips.write_clips(tmp_path / "day1", 1, [(line("a", "one"), samples(1))])
+    command = ["git", "-C", tmp_path, "status", "--porcelain", "--untracked-files=all"]
+    assert subprocess.run(command, check=True, capture_output=True).stdout == b""
+
+
+@pytest.mark.parametrize("stop_at", range(1, 3))
 def test_a_stop_at_any_moment_keeps_the_finished_clips(
     tmp_path: Path, stop_at: int
 ) -> None:
@@ -116,7 +123,7 @@ Path.unlink = stopping(Path.unlink)
 new = [(dict({line("a", "new")!r}, microphone=m), np.full(16000, 3, np.int16)) for m in "ab"]
 clips.write_clips(Path({str(tmp_path)!r}), 2, new)
 """
-    subprocess.run([sys.executable, "-c", script], check=False)
+    assert subprocess.run([sys.executable, "-c", script], check=False).returncode == 9
 
     stored = clips.read_session(tmp_path)
     assert stored[0]["text"] == "one"

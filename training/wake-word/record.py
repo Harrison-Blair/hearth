@@ -240,32 +240,8 @@ def after(seconds: float) -> Callable[[], bool]:
 
 
 def find_whole_phrase(samples: clips.Samples) -> tuple[float, float] | None:
-    """clips.find_phrase, but a pause under PAUSE seconds does not cut the phrase.
-
-    find_phrase gives the loudest stretch only. So put room noise over each stretch
-    that it finds, ask again, and join the stretches that are close to the first.
-    """
-    found = clips.find_phrase(samples)
-    if not found:
-        return None
-    size = clips.RATE // 10
-    blocks = [samples[i : i + size] for i in range(0, len(samples) - size + 1, size)]
-    noise = min(blocks, key=np.std)
-    rest = samples.copy()
-    start, end = found
-    others = []
-    for _ in range(8):
-        first, last = (round(t * clips.RATE) for t in found)
-        rest[first:last] = np.resize(noise, len(rest[first:last]))
-        found = clips.find_phrase(rest)
-        if not found:
-            break
-        others.append(found)
-    for _ in others:
-        for left, right in others:
-            if left - end < PAUSE and start - right < PAUSE:
-                start, end = min(start, left), max(end, right)
-    return start, end
+    """The phrase, also with pauses in it that are shorter than PAUSE seconds."""
+    return clips.find_phrase(samples, PAUSE)
 
 
 def finished(microphones: list[Microphone]) -> bool:

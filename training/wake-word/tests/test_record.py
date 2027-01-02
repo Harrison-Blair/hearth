@@ -470,6 +470,14 @@ def test_a_pause_does_not_cut_a_phrase(
     assert line["end"] == pytest.approx(starts[1] + 0.6, abs=0.1)
 
 
+def test_a_take_goes_on_when_the_speaker_starts_again_after_a_pause() -> None:
+    before, _ = made(0.5, 0.5, pitch=300, level=3000, tail=0)
+    again, _ = made(0.86, 0.1, pitch=300, level=3000, tail=0)  # the next part begins
+    sound = np.frombuffer(before + again, np.int16)
+    phrase = record.find_whole_phrase(sound)
+    assert phrase == pytest.approx((0.5, 1.96), abs=0.03)
+
+
 def test_a_prompt_without_a_phrase_waits(tmp_path: Path, recorders: list) -> None:
     recorder = Recorder(tmp_path, "--session", "s")
     recorders.append(recorder)

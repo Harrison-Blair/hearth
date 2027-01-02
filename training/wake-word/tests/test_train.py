@@ -184,6 +184,8 @@ def test_copies_have_other_lengths_and_the_same_pitch(tmp_path) -> None:
     for faster, slower in (copies[:2], copies[2:]):
         for copy, low, high in ((faster, 0.5, 1.0), (slower, 1.0, 1.9)):
             start, end = copy.meta["onset_s"], copy.meta["offset_s"]
+            phrase = copy.meta["phrase_onset_s"], copy.meta["phrase_offset_s"]
+            assert phrase == (start, end)
             assert low <= end - start <= high
             assert len(copy.audio) / clips.RATE == pytest.approx(
                 2 * (end - start), 0.05

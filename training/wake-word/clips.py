@@ -81,6 +81,9 @@ def write_clips(session: Path, number: int, clips: list[tuple[dict, Samples]]) -
     while any(Path(file).name == name for file in old):
         take += 1
         name = f"{number:04d}-{take}.wav"
+    session.mkdir(parents=True, exist_ok=True)
+    # Another data folder can be inside a repository. Keep the recordings out of Git.
+    (session / ".gitignore").write_text("*\n", encoding="utf-8")
     for line, samples in clips:
         file = f"{line['microphone']}/{name}"
         (session / file).parent.mkdir(parents=True, exist_ok=True)
@@ -99,14 +102,14 @@ def write_clips(session: Path, number: int, clips: list[tuple[dict, Samples]]) -
         (session / file).unlink()
 
 
-def find_phrase(samples: Samples) -> tuple[float, float] | None:
-    """Start and end of the loudest spoken phrase in a clip. None if there is none."""
+def find_phrase(samples: Samples, pause: float = 0.4) -> tuple[float, float] | None:
+    """Start and end of the loudest phrase of find_phrases. None if there is none."""
 
     def energy(phrase: tuple[float, float]) -> float:
         first, last = (round(t * RATE) for t in phrase)
         return float(np.sum(samples[first:last].astype(float) ** 2))
 
-    return max(find_phrases(samples), key=energy, default=None)
+    return max(find_phrases(samples, pause), key=energy, default=None)
 
 
 def find_phrases(samples: Samples, pause: float = 0.4) -> list[tuple[float, float]]:
