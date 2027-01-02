@@ -12,13 +12,17 @@ libs/config/    hearth-config: settings from YAML, .env and the environment
 apps/backend/   hearth-backend: server, LLM, history
 apps/chat/      hearth-chat: terminal chat
 apps/talk/      hearth-talk: push-to-talk, with the speech code in its library
+apps/wake/      hearth-wake: a tone for the wake word "calcifer"
 tests/          hearth-tests: the programs together
 config/         example configs; the real YAML files are gitignored
+models/         calcifer.onnx, the model of the wake word
+training/wake-word/  Python tools that record, train and test the wake word
 ```
 
 `backend` and `chat` depend on `protocol` and `config`. `chat` never imports
 `backend`, and `backend` never imports `chat`. `talk` uses the client and the
-settings of `chat`. Only `tests/` imports both `backend` and `chat`.
+settings of `chat`. Only `tests/` imports both `backend` and `chat`. `wake` uses none
+of the others.
 
 ## Commands
 
@@ -78,3 +82,17 @@ Press Enter, speak, and press Enter again. The speech becomes text on this compu
 and only the text goes to the server. Each clip stays in `data/speech/` as a 16 kHz
 mono WAV file with its text beside it. The microphone is the default one of the
 system.
+
+## Wake word
+
+```
+cargo run -q --release --bin hearth-wake
+```
+
+Say "calcifer". The program shows a line with the time and plays a tone. It listens to
+the default microphone of the system and plays on the default output, and follows both
+when they change. A new tone needs 2 seconds without the word. Ctrl-C ends it. It needs
+no server, uses no network and saves no sound.
+
+The model is `models/calcifer.onnx`, found from the folder where the program starts. The
+tests need it too. `training/wake-word/README.md` tells how to make it.
