@@ -34,10 +34,14 @@ fn run() -> Result<Never, Box<dyn Error>> {
         let name = microphone.name()?;
         println!("Listening with {name}. Say \"calcifer\". Ctrl-C ends it.");
         detector.restart()?;
-        // After an unplug, a sound server goes on with another source, also with the sound
-        // of an output. Then the default is another microphone, or there is none.
-        while Microphone::find(&host)? == microphone {
-            if detector.hear(&sound.next_piece()?)? {
+        loop {
+            let piece = sound.next_piece();
+            // After an unplug, a sound server goes on with another source, also with the
+            // sound of an output. Then the default is another microphone, or there is none.
+            if Microphone::find(&host)? != microphone {
+                break;
+            }
+            if detector.hear(&piece?)? {
                 println!("{} calcifer", Local::now().format("%H:%M:%S"));
                 let speakers = Speakers::find(&host);
                 // The program listens while the tone plays.
