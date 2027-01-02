@@ -5,35 +5,46 @@ use std::time::{Duration, Instant, SystemTime};
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use futures_util::TryStreamExt;
-use hearth_backend::llm::{ChatMessage, LlmClient, LlmError};
+use hearth_chat::config::ChatConfig;
+use hearth_chat::history::History;
+use hearth_chat::llm::LlmClient;
 use hearth_config::Environment;
 use serde_json::json;
 use tokio::time::timeout;
 
 use crate::support::{
-    Hearth, KEY, Model, failure, finish, load, piece, reply, settings, slowly, started, unavailable,
+    self, KEY, Model, command, failure, finish, folder, piece, reply, run, settings, slowly,
+    started,
 };
 
-/// Asks the model without a server, with a limit of 1 s.
-async fn ask(url: &str) -> Result<String, LlmError> {
-    let folder = tempfile::tempdir().unwrap();
-    let yaml = settings(url, folder.path(), "llm: {timeout_s: 1}\n");
-    let (config, environment) = load(&yaml, folder.path());
-    let client = LlmClient::new(&config, "fast", &environment).unwrap();
-    ask_client(&client).await
+/// Asks the model in this process, with a limit of 1 s and with this API key.
+async fn ask_with_key(url: &str, key: &str) -> Result<String, String> {
+    let folder = folder(&format!(
+        "{}timeout_s: 1\napi_key_env: STUB_KEY\n",
+        settings(url)
+    ));
+    let environment = Environment::with_variables([("STUB_KEY", key)], &folder.path().join(".env"));
+    let path = folder.path().join("config/chat.yaml");
+    let config = ChatConfig::load(&path, &environment.unwrap()).unwrap();
+    let client = LlmClient::new(config).unwrap();
+    client.ask(&History::default().messages("hi"), |_| {}).await
 }
 
-async fn ask_client(client: &LlmClient) -> Result<String, LlmError> {
-    let messages = vec![ChatMessage::user("desk", "hi")];
-    client.stream(messages).try_collect().await
+async fn ask(url: &str) -> Result<String, String> {
+    ask_with_key(url, KEY).await
+}
+
+/// Lets a test fail if the chat waits much longer than it should.
+async fn soon<T>(result: impl Future<Output = T>) -> T {
+    let result = timeout(Duration::from_secs(10), result).await;
+    result.expect("the chat still waits")
 }
 
 /// Asks a model that fails twice in this way and then answers.
 async fn ask_after(
     status: u16,
     headers: &'static [(&'static str, &'static str)],
-) -> (Result<String, LlmError>, usize, Duration) {
+) -> (Result<String, String>, usize, Duration) {
     let model = Model::start(move |request| async move {
         if request.number <= 2 {
             failure(status, headers)
@@ -48,32 +59,27 @@ async fn ask_after(
 }
 
 #[tokio::test]
-async fn a_failure_gives_a_safe_error_and_the_next_turn_works() {
+async fn a_failure_shows_its_cause_and_the_next_question_works() {
     let model = Model::start(|request| async move {
         if request.number == 1 {
-            failure(400, &[])
+            let body = json!({"error": {"message": "model 'gemma5' not found"}});
+            (StatusCode::NOT_FOUND, Json(body)).into_response()
         } else {
             reply(&["recovered"])
         }
     })
     .await;
-    let hearth = Hearth::start(&model).await;
-    let mut client = hearth.sign_in("desk").await;
-    assert_eq!(client.ask("first", "first").await, Err(unavailable()));
-    assert_eq!(client.ask("second", "second").await.unwrap(), "recovered");
-    // The failed turn is not in the memory.
-    let messages = &model.requests()[1]["messages"];
+    let folder = folder(&settings(&model.url));
+    let result = run(&mut command(folder.path()), "first\nsecond\n").await;
+    let errors = "error [llm_unavailable]: The assistant is unavailable. Try again.\n  \
+                  Error code: 404 - model 'gemma5' not found\n";
+    let output = "> \n> recovered\n> ";
+    assert_eq!(result, (Some(0), output.into(), errors.into()));
+    // The failed question is not in the memory.
     assert_eq!(
-        *messages,
-        json!([{"role": "user", "content": "[desk] second"}])
+        model.requests()[1]["messages"],
+        json!([{"role": "user", "content": "second"}])
     );
-
-    let errors = hearth.log().of("llm_error");
-    assert_eq!(errors.len(), 1);
-    assert_eq!(errors[0]["device_id"], "desk");
-    assert_eq!(errors[0]["turn_id"], "first");
-    assert_eq!(errors[0]["error"], "Error code: 400");
-    assert!(errors[0].get("traceback").is_none());
 }
 
 /// A model that shows the header with the key in its error.
@@ -90,14 +96,9 @@ async fn refusing_model() -> Model {
 #[tokio::test]
 async fn spaces_around_the_api_key_do_not_count() {
     let model = refusing_model().await;
-    let folder = tempfile::tempdir().unwrap();
-    let (config, _) = load(&settings(&model.url, folder.path(), ""), folder.path());
-    let variables = [("STUB_KEY", format!(" {KEY}\t "))];
-    let environment = Environment::with_variables(variables, &folder.path().join(".env")).unwrap();
-    let client = LlmClient::new(&config, "fast", &environment).unwrap();
-    let error = ask_client(&client).await.unwrap_err();
+    let error = ask_with_key(&model.url, &format!(" {KEY}\t ")).await;
     assert_eq!(
-        error.detail,
+        error.unwrap_err(),
         "Error code: 401 - invalid authorization header: Bearer [REDACTED]"
     );
 }
@@ -105,13 +106,29 @@ async fn spaces_around_the_api_key_do_not_count() {
 #[tokio::test]
 async fn an_error_never_shows_the_api_key() {
     let model = refusing_model().await;
-    let hearth = Hearth::start(&model).await;
-    let mut client = hearth.sign_in("desk").await;
-    assert_eq!(client.ask("t1", "hi").await, Err(unavailable()));
-    assert!(!hearth.log().text().contains(KEY));
+    let folder = folder(&format!("{}api_key_env: STUB_KEY\n", settings(&model.url)));
+    let mut chat = command(folder.path());
+    let (code, output, errors) = run(chat.env("STUB_KEY", KEY), "hi\n").await;
+    assert_eq!((code, output.as_str()), (Some(0), "> \n> "));
     assert_eq!(
-        hearth.log().of("llm_error")[0]["error"],
-        "Error code: 401 - invalid authorization header: Bearer [REDACTED]"
+        errors,
+        "error [llm_unavailable]: The assistant is unavailable. Try again.\n  \
+         Error code: 401 - invalid authorization header: Bearer [REDACTED]\n"
+    );
+}
+
+#[tokio::test]
+async fn a_cause_cannot_control_the_terminal_and_keeps_its_lines() {
+    let model = Model::start(|_| async {
+        let message = "\u{1b}]0;title\u{7}first\r\nsecond\tline\u{9b}2J\n";
+        let body = json!({"error": {"message": message}});
+        (StatusCode::BAD_REQUEST, Json(body)).into_response()
+    })
+    .await;
+    assert_eq!(
+        support::ask(&model, "hi\n").await,
+        "error [llm_unavailable]: The assistant is unavailable. Try again.\n  \
+         Error code: 400 -  ]0;title first\n  second line 2J\n"
     );
 }
 
@@ -125,19 +142,17 @@ async fn a_reply_without_an_end_is_an_error() {
         }
     })
     .await;
-    let hearth = Hearth::start(&model).await;
-    let mut client = hearth.sign_in("desk").await;
-    assert_eq!(client.ask("truncated", "first").await, Err(unavailable()));
-    assert_eq!(client.ask("next", "second").await.unwrap(), "recovered");
-    // The partial answer is not in the memory.
+    let folder = folder(&settings(&model.url));
+    let result = run(&mut command(folder.path()), "first\nsecond\n").await;
+    let errors = "error [llm_unavailable]: The assistant is unavailable. Try again.\n  \
+                  the reply ended without a completion signal\n";
+    let output = "> partial\n> recovered\n> ";
+    assert_eq!(result, (Some(0), output.into(), errors.into()));
+    // The partial reply is not in the memory.
     assert_eq!(
         model.requests()[1]["messages"],
-        json!([{"role": "user", "content": "[desk] second"}])
+        json!([{"role": "user", "content": "second"}])
     );
-    assert_eq!(hearth.log().of("llm_error")[0]["turn_id"], "truncated");
-    let replies = hearth.log().of("reply");
-    assert_eq!(replies.len(), 1);
-    assert_eq!(replies[0]["turn_id"], "next");
 }
 
 #[tokio::test]
@@ -148,7 +163,7 @@ async fn an_error_inside_a_reply_is_not_tried_again() {
     })
     .await;
     let error = ask(&model.url).await.unwrap_err();
-    assert!(error.detail.contains("overloaded"), "{}", error.detail);
+    assert!(error.contains("overloaded"), "{error}");
     assert_eq!(model.requests().len(), 1);
 }
 
@@ -168,7 +183,7 @@ async fn a_short_failure_is_tried_again_two_times() {
 async fn a_third_failure_is_the_error() {
     let model = Model::start(|_| async { failure(500, &[("retry-after-ms", "1")]) }).await;
     let error = ask(&model.url).await.unwrap_err();
-    assert_eq!(error.detail, "Error code: 500");
+    assert_eq!(error, "Error code: 500");
     assert_eq!(model.requests().len(), 3);
 }
 
@@ -176,7 +191,7 @@ async fn a_third_failure_is_the_error() {
 async fn other_failures_are_not_tried_again() {
     for status in [400, 401, 403, 404, 422] {
         let (result, requests, _) = ask_after(status, &[]).await;
-        assert_eq!(result.unwrap_err().detail, format!("Error code: {status}"));
+        assert_eq!(result.unwrap_err(), format!("Error code: {status}"));
         assert_eq!(requests, 1);
     }
 }
@@ -202,8 +217,8 @@ async fn the_wait_is_as_long_as_the_model_asks() {
 
 #[tokio::test]
 async fn a_wait_of_more_than_120_seconds_is_the_error() {
-    let (result, requests, _) = ask_after(429, &[("retry-after", "121")]).await;
-    assert_eq!(result.unwrap_err().detail, "Error code: 429");
+    let (result, requests, _) = soon(ask_after(429, &[("retry-after", "121")])).await;
+    assert_eq!(result.unwrap_err(), "Error code: 429");
     assert_eq!(requests, 1);
 }
 
@@ -216,7 +231,7 @@ async fn the_wait_can_be_a_date() {
     })
     .await;
     let start = Instant::now();
-    ask(&model.url).await.unwrap_err();
+    soon(ask(&model.url)).await.unwrap_err();
     assert_eq!(model.requests().len(), 2);
     assert!(start.elapsed() >= Duration::from_secs(2));
 }
@@ -227,11 +242,7 @@ async fn a_model_that_is_not_there_is_tried_again() {
     // Port 9 of this computer has no server.
     let error = ask("http://127.0.0.1:9/v1").await.unwrap_err();
     assert!(start.elapsed() >= Duration::from_millis(1125));
-    assert!(
-        error.detail.contains("onnection refused"),
-        "{}",
-        error.detail
-    );
+    assert!(error.contains("onnection refused"), "{}", error);
 }
 
 #[tokio::test]
@@ -245,8 +256,7 @@ async fn a_model_that_does_not_answer_is_tried_again() {
     })
     .await;
     // Three times the limit of 1 s, and the waits between the tries.
-    let result = timeout(Duration::from_secs(8), ask(&model.url)).await;
-    assert_eq!(result.expect("there is a limit").unwrap(), "recovered");
+    assert_eq!(soon(ask(&model.url)).await.unwrap(), "recovered");
 }
 
 #[tokio::test]
@@ -285,7 +295,7 @@ async fn a_silence_inside_a_reply_is_an_error() {
     let start = Instant::now();
     let error = ask(&model.url).await.unwrap_err();
     assert!(start.elapsed() < Duration::from_millis(1900));
-    assert!(error.detail.contains("nothing for 1s"), "{}", error.detail);
+    assert!(error.contains("nothing for 1s"), "{error}");
     assert_eq!(model.requests().len(), 1);
 }
 
@@ -308,6 +318,6 @@ async fn events_can_be_split_anywhere() {
 #[tokio::test]
 async fn sign_in_data_in_the_url_is_used_but_not_logged() {
     let error = ask("http://user:url-password@127.0.0.1:9/v1").await;
-    let detail = error.unwrap_err().detail;
+    let detail = error.unwrap_err();
     assert!(!detail.contains("url-password"), "{detail}");
 }

@@ -2,16 +2,14 @@
 
 use std::time::{Duration, SystemTime};
 
-use futures_util::{Stream, StreamExt, TryStreamExt, stream};
-use hearth_config::{ConfigError, Environment};
+use hearth_config::ConfigError;
 use reqwest::{Response, StatusCode, header::HeaderMap};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 use url::Url;
 
-use crate::config::BackendConfig;
-use crate::redaction::Redactor;
+use crate::config::ChatConfig;
 
 const MAX_RETRIES: u32 = 2;
 /// The wait before the first retry. It doubles for the next one.
@@ -19,52 +17,33 @@ const FIRST_BACKOFF: Duration = Duration::from_millis(500);
 /// The longest `Retry-After` that is worth the wait.
 const MAX_RETRY_AFTER_S: f64 = 120.0;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Serialize)]
 pub struct ChatMessage {
     pub role: &'static str,
     pub content: String,
 }
 
 impl ChatMessage {
-    /// A text from a device. The model sees the name of the device.
-    pub fn user(device_id: &str, text: &str) -> Self {
+    pub fn user(text: &str) -> Self {
         Self {
             role: "user",
-            content: format!("[{device_id}] {text}"),
+            content: text.to_owned(),
         }
     }
 }
 
-/// Why there is no complete reply.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LlmError {
-    /// For the chat program.
-    pub code: &'static str,
-    /// For the user of the chat.
-    pub message: &'static str,
-    /// The cause, only for the log. It contains no API key.
-    pub detail: String,
-}
-
-/// The model of one role.
+/// The language model.
 pub struct LlmClient {
     http: reqwest::Client,
     url: Url,
     api_key: Option<String>,
     model: String,
     timeout: Duration,
-    redactor: Redactor,
 }
 
 impl LlmClient {
-    pub fn new(
-        config: &BackendConfig,
-        role: &str,
-        environment: &Environment,
-    ) -> Result<Self, ConfigError> {
-        let api_key = config.api_key(role, environment)?;
-        let role = &config.roles[role];
-        let mut url = config.providers[&role.provider].base_url.clone();
+    pub fn new(config: ChatConfig) -> Result<Self, ConfigError> {
+        let mut url = config.base_url;
         url.path_segments_mut()
             .expect("an http URL has a path")
             .pop_if_empty()
@@ -76,44 +55,40 @@ impl LlmClient {
             .pool_idle_timeout(Duration::from_secs(5))
             .build()
             .map_err(|error| ConfigError::new(causes(&error)))?;
-        let providers = config.providers.values();
-        let keys = providers.filter_map(|provider| provider.api_key(environment));
         Ok(Self {
             http,
             url,
-            api_key: api_key.map(str::to_owned),
-            model: role.model.clone(),
-            timeout: config.llm.timeout,
-            redactor: Redactor::new(keys.map(str::to_owned).collect()),
+            api_key: config.api_key,
+            model: config.model,
+            timeout: config.timeout,
         })
     }
 
-    /// Streams the pieces of the reply. The stream ends after the first error. A
-    /// dropped stream cancels the request.
-    pub fn stream(
+    /// Gives each piece of the reply to `show` when it arrives, and returns the full reply.
+    /// The error is the cause of the failure, without the API key.
+    pub async fn ask(
         &self,
-        messages: Vec<ChatMessage>,
-    ) -> impl Stream<Item = Result<String, LlmError>> + Send {
-        stream::once(self.open(messages))
-            .map_ok(|reply| {
-                stream::try_unfold(reply, |mut reply| async {
-                    let piece = reply.next_piece().await?;
-                    Ok(piece.map(|piece| (piece, reply)))
-                })
-            })
-            .try_flatten()
-            .map(|piece| {
-                piece.map_err(|detail: String| LlmError {
-                    code: "llm_unavailable",
-                    message: "The assistant is unavailable. Try again.",
-                    detail: self.redactor.redact(&detail),
-                })
-            })
+        messages: &[ChatMessage],
+        mut show: impl FnMut(&str),
+    ) -> Result<String, String> {
+        let reply = async {
+            let mut reply = self.open(messages).await?;
+            let mut text = String::new();
+            while let Some(piece) = reply.next_piece().await? {
+                show(&piece);
+                text.push_str(&piece);
+            }
+            Ok(text)
+        };
+        reply.await.map_err(|cause: String| match &self.api_key {
+            Some(key) => cause.replace(key, "[REDACTED]"),
+            None => cause,
+        })
     }
 
     /// Sends the request until a reply starts. A started reply is never asked for
     /// again, because that could cost twice.
-    async fn open(&self, messages: Vec<ChatMessage>) -> Result<Reply, String> {
+    async fn open(&self, messages: &[ChatMessage]) -> Result<Reply, String> {
         let body = json!({"model": self.model, "messages": messages, "stream": true});
         let mut retries = 0;
         loop {

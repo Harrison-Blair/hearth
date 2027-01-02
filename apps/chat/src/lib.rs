@@ -1,4 +1,6 @@
-//! The hearth terminal chat.
+//! The parts of the terminal chat: its settings, its memory, and the connection to the
+//! language model.
 
-pub mod client;
 pub mod config;
+pub mod history;
+pub mod llm;
