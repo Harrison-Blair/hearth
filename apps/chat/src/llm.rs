@@ -2,16 +2,15 @@
 
 use std::time::{Duration, SystemTime};
 
-use futures_util::{Stream, StreamExt, TryStreamExt, stream};
-use hearth_config::{ConfigError, Environment};
-use reqwest::{Response, StatusCode, header::HeaderMap};
+use hearth_config::ConfigError;
+use reqwest::header::{AUTHORIZATION, HeaderMap};
+use reqwest::{Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
-use url::Url;
+use url::{Url, form_urlencoded};
 
-use crate::config::BackendConfig;
-use crate::redaction::Redactor;
+use crate::config::ChatConfig;
 
 const MAX_RETRIES: u32 = 2;
 /// The wait before the first retry. It doubles for the next one.
@@ -19,52 +18,45 @@ const FIRST_BACKOFF: Duration = Duration::from_millis(500);
 /// The longest `Retry-After` that is worth the wait.
 const MAX_RETRY_AFTER_S: f64 = 120.0;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Serialize)]
 pub struct ChatMessage {
     pub role: &'static str,
     pub content: String,
 }
 
 impl ChatMessage {
-    /// A text from a device. The model sees the name of the device.
-    pub fn user(device_id: &str, text: &str) -> Self {
+    pub fn user(text: &str) -> Self {
         Self {
             role: "user",
-            content: format!("[{device_id}] {text}"),
+            content: text.to_owned(),
         }
     }
 }
 
-/// Why there is no complete reply.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LlmError {
-    /// For the chat program.
-    pub code: &'static str,
-    /// For the user of the chat.
-    pub message: &'static str,
-    /// The cause, only for the log. It contains no API key.
-    pub detail: String,
+/// A complete reply of the model.
+#[derive(Debug)]
+pub struct Answer {
+    pub text: String,
+    /// The model had no room for the rest of the text.
+    pub is_cut: bool,
+    /// The size of the request, if the service tells it.
+    pub prompt_tokens: Option<u64>,
 }
 
-/// The model of one role.
+/// The language model.
 pub struct LlmClient {
     http: reqwest::Client,
     url: Url,
     api_key: Option<String>,
     model: String,
     timeout: Duration,
-    redactor: Redactor,
+    /// What the cause of a failure must not show.
+    secrets: Vec<String>,
 }
 
 impl LlmClient {
-    pub fn new(
-        config: &BackendConfig,
-        role: &str,
-        environment: &Environment,
-    ) -> Result<Self, ConfigError> {
-        let api_key = config.api_key(role, environment)?;
-        let role = &config.roles[role];
-        let mut url = config.providers[&role.provider].base_url.clone();
+    pub fn new(config: ChatConfig) -> Result<Self, ConfigError> {
+        let mut url = config.base_url;
         url.path_segments_mut()
             .expect("an http URL has a path")
             .pop_if_empty()
@@ -76,45 +68,61 @@ impl LlmClient {
             .pool_idle_timeout(Duration::from_secs(5))
             .build()
             .map_err(|error| ConfigError::new(causes(&error)))?;
-        let providers = config.providers.values();
-        let keys = providers.filter_map(|provider| provider.api_key(environment));
+        let mut secrets = Vec::from_iter(config.api_key.clone());
+        if let Some(password) = url.password() {
+            secrets.push(percent_decode(password));
+        }
+        // The HTTP library makes this header from the sign-in data of the URL.
+        let request = http.post(url.clone()).build();
+        let request = request.map_err(|error| ConfigError::new(causes(&error.without_url())))?;
+        if let Some(header) = request.headers().get(AUTHORIZATION) {
+            let header = String::from_utf8_lossy(header.as_bytes());
+            secrets.push(header.replacen("Basic ", "", 1));
+        }
         Ok(Self {
             http,
             url,
-            api_key: api_key.map(str::to_owned),
-            model: role.model.clone(),
-            timeout: config.llm.timeout,
-            redactor: Redactor::new(keys.map(str::to_owned).collect()),
+            api_key: config.api_key,
+            model: config.model,
+            timeout: config.timeout,
+            secrets,
         })
     }
 
-    /// Streams the pieces of the reply. The stream ends after the first error. A
-    /// dropped stream cancels the request.
-    pub fn stream(
+    /// Gives each piece of the reply to `show` when it arrives, and returns the full reply.
+    /// The error is the cause of the failure, without the secrets.
+    pub async fn ask(
         &self,
-        messages: Vec<ChatMessage>,
-    ) -> impl Stream<Item = Result<String, LlmError>> + Send {
-        stream::once(self.open(messages))
-            .map_ok(|reply| {
-                stream::try_unfold(reply, |mut reply| async {
-                    let piece = reply.next_piece().await?;
-                    Ok(piece.map(|piece| (piece, reply)))
-                })
+        messages: &[ChatMessage],
+        mut show: impl FnMut(&str),
+    ) -> Result<Answer, String> {
+        let answer = async {
+            let mut reply = self.open(messages).await?;
+            let mut text = String::new();
+            while let Some(piece) = reply.next_piece().await? {
+                show(&piece);
+                text.push_str(&piece);
+            }
+            Ok(Answer {
+                text,
+                is_cut: reply.is_cut,
+                prompt_tokens: reply.prompt_tokens,
             })
-            .try_flatten()
-            .map(|piece| {
-                piece.map_err(|detail: String| LlmError {
-                    code: "llm_unavailable",
-                    message: "The assistant is unavailable. Try again.",
-                    detail: self.redactor.redact(&detail),
-                })
-            })
+        };
+        answer
+            .await
+            .map_err(|cause: String| redact(&cause, &self.secrets))
     }
 
     /// Sends the request until a reply starts. A started reply is never asked for
     /// again, because that could cost twice.
-    async fn open(&self, messages: Vec<ChatMessage>) -> Result<Reply, String> {
-        let body = json!({"model": self.model, "messages": messages, "stream": true});
+    async fn open(&self, messages: &[ChatMessage]) -> Result<Reply, String> {
+        let body = json!({
+            "model": self.model,
+            "messages": messages,
+            "stream": true,
+            "stream_options": {"include_usage": true},
+        });
         let mut retries = 0;
         loop {
             let result = self.send(&body).await;
@@ -197,12 +205,16 @@ struct Reply {
     data: Vec<String>,
     /// The model said that the reply is complete.
     finished: bool,
+    is_cut: bool,
+    prompt_tokens: Option<u64>,
 }
 
 #[derive(Deserialize)]
 struct Chunk {
     error: Option<Value>,
     choices: Option<Vec<Choice>>,
+    #[serde(default)]
+    usage: Value,
 }
 
 #[derive(Deserialize)]
@@ -224,6 +236,8 @@ impl Reply {
             buffer: Vec::new(),
             data: Vec::new(),
             finished: false,
+            is_cut: false,
+            prompt_tokens: None,
         }
     }
 
@@ -279,10 +293,14 @@ impl Reply {
             let message = error_message(&error).unwrap_or("no reason given");
             return Err(format!("error during the reply: {message}"));
         }
+        // The event with the usage can have no choice.
+        let prompt_tokens = chunk.usage["prompt_tokens"].as_u64();
+        self.prompt_tokens = prompt_tokens.or(self.prompt_tokens);
         let Some(choice) = chunk.choices.into_iter().flatten().next() else {
             return Ok(None);
         };
         self.finished |= choice.finish_reason.is_some();
+        self.is_cut |= choice.finish_reason.as_deref() == Some("length");
         Ok(choice.delta.content.filter(|content| !content.is_empty()))
     }
 }
@@ -290,6 +308,42 @@ impl Reply {
 fn error_message(error: &Value) -> Option<&str> {
     let message = error.get("message")?.as_str()?;
     Some(message).filter(|message| !message.is_empty())
+}
+
+/// Decodes the `%` codes of a part of a URL.
+fn percent_decode(text: &str) -> String {
+    // This is the decoder for forms, where `+` and `&` have a meaning of their own.
+    let text = text.replace('+', "%2B").replace('&', "%26");
+    let decoded = form_urlencoded::parse(text.as_bytes()).next();
+    decoded.map_or_else(String::new, |(text, _)| text.into_owned())
+}
+
+/// Hides each secret, also when the text has spaces or line breaks inside it.
+fn redact(text: &str, secrets: &[String]) -> String {
+    let is_visible = |c: &char| !c.is_whitespace() && !c.is_control();
+    let chars = text.char_indices().filter(|(_, c)| is_visible(c));
+    let chars: Vec<(usize, char)> = chars.collect();
+    let mut hidden = vec![false; text.len()];
+    for secret in secrets {
+        let secret: Vec<char> = secret.chars().filter(is_visible).collect();
+        if secret.is_empty() {
+            continue;
+        }
+        for found in chars.windows(secret.len()) {
+            if found.iter().map(|(_, c)| c).eq(&secret) {
+                hidden[found[0].0..=found[secret.len() - 1].0].fill(true);
+            }
+        }
+    }
+    let mut result = String::new();
+    for (start, c) in text.char_indices() {
+        if !hidden[start] {
+            result.push(c);
+        } else if start == 0 || !hidden[start - 1] {
+            result.push_str("[REDACTED]");
+        }
+    }
+    result
 }
 
 /// The message of an error and of each cause below it.

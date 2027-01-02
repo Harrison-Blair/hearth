@@ -1,5 +1,6 @@
-# Chat client configuration. Copy to config/chat.yaml; that file is gitignored.
-# HEARTH_CHAT__* environment variables override these values, e.g. HEARTH_CHAT__TOKEN.
-backend_url: ws://127.0.0.1:8765  # backend WebSocket URL
-device_id: desk  # device id registered with hearth-backend add-device
-token: replace-with-device-token  # device token printed by add-device
+# Settings of the chat. Copy to config/chat.yaml; that file is gitignored.
+# HEARTH_CHAT__* environment variables override these values, e.g. HEARTH_CHAT__MODEL.
+base_url: http://localhost:11434/v1  # root of an OpenAI-compatible API
+model: hearth-gemma4                 # model name sent to the service; AGENTS.md creates it
+# api_key_env: OPENROUTER_API_KEY    # variable or .env name that holds the key
+timeout_s: 300                       # longest silence of the model, in seconds
