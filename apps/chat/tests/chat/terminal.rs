@@ -31,7 +31,9 @@ const CTRL_C: &str = "\x03";
 const CTRL_D: &str = "\x04";
 const CTRL_Q: &str = "\x11";
 const CTRL_S: &str = "\x13";
+const CTRL_SPACE: &str = "\0";
 const CTRL_U: &str = "\x15";
+const CTRL_Z: &str = "\x1a";
 
 /// The program in a pseudo-terminal.
 struct Terminal {
@@ -55,9 +57,17 @@ impl Terminal {
 
     fn start_with(model: &Model, change: impl FnOnce(&mut Command)) -> Self {
         let folder = folder(&settings(&model.url));
+        let command = command(folder.path());
+        Self::start_program(folder, command, change)
+    }
+
+    fn start_program(
+        folder: TempDir,
+        mut command: Command,
+        change: impl FnOnce(&mut Command),
+    ) -> Self {
         let terminal = openpty(None, None).unwrap();
         let inside = || terminal.slave.try_clone().unwrap();
-        let mut command = command(folder.path());
         command.stdin(inside()).stdout(inside()).stderr(inside());
         change(&mut command);
         // Without a session of its own, the key Ctrl-C would send no signal.
@@ -119,14 +129,15 @@ impl Terminal {
         assert!(result.is_ok(), "no {text:?} in {unseen:?}");
     }
 
+    fn has_input(&self) -> bool {
+        let mut input = [PollFd::new(self.inside.as_fd(), PollFlags::POLLIN)];
+        poll(&mut input, 0_u8).unwrap() > 0
+    }
+
     /// Waits until the terminal has input for the program.
     async fn input_waits(&self) {
         let waits = async {
-            loop {
-                let mut input = [PollFd::new(self.inside.as_fd(), PollFlags::POLLIN)];
-                if poll(&mut input, 0_u8).unwrap() > 0 {
-                    return;
-                }
+            while !self.has_input() {
                 sleep(Duration::from_millis(5)).await;
             }
         };
@@ -439,7 +450,7 @@ async fn ctrl_d_during_a_reply_ends_the_chat_after_it() {
     }
 }
 
-/// After Ctrl-Z and `fg`, a shell gives the terminal its own settings.
+/// After a stop and `fg`, a shell gives the terminal its own settings.
 #[tokio::test]
 async fn ctrl_d_works_after_a_shell_changed_the_terminal() {
     let (model, mut replies) = Model::by_hand().await;
@@ -600,6 +611,52 @@ async fn kill_ends_the_chat_and_restores_the_terminal() {
         terminal.send(Signal::SIGTERM);
         terminal.ends_with(143).await;
     }
+}
+
+/// A shell would run the line as a command.
+#[tokio::test]
+async fn a_line_that_waits_is_gone_after_a_signal() {
+    let (model, mut replies) = Model::by_hand().await;
+    for name in ["xterm-256color", "dumb"] {
+        for (signal, code) in [(Signal::SIGINT, 0), (Signal::SIGTERM, 143)] {
+            let mut terminal = Terminal::start_with(&model, |command| {
+                command.env("TERM", name);
+            });
+            terminal.see("> ").await;
+            terminal.type_keys("one\r");
+            let _reply = replies.next().await;
+            terminal.type_keys("echo two\r");
+            terminal.input_waits().await;
+            terminal.send(signal);
+            terminal.ends_with(code).await;
+            assert!(!terminal.has_input(), "{signal} in {name}");
+        }
+    }
+}
+
+/// A shell starts the chat, because without one the terminal cannot stop a program.
+#[tokio::test]
+async fn ctrl_z_and_ctrl_space_do_nothing() {
+    let (model, mut replies) = Model::by_hand().await;
+    let folder = folder(&settings(&model.url));
+    let mut shell = Command::new("/bin/sh");
+    shell
+        .args(["-c", "set -m; \"$0\"; exit $?"])
+        .arg(env!("CARGO_BIN_EXE_hearth-chat"))
+        .current_dir(folder.path())
+        .env_clear()
+        .env("TERM", "xterm-256color")
+        .kill_on_drop(true);
+    let mut terminal = Terminal::start_program(folder, shell, |_| {});
+    terminal.see("> ").await;
+    terminal.type_keys(&format!("on{CTRL_Z}{CTRL_SPACE}e\r"));
+    let reply = replies.next().await;
+    terminal.type_keys(&format!("tw{CTRL_Z}o\r"));
+    terminal.input_waits().await;
+    reply.send(finish()).unwrap();
+    drop(reply);
+    replies.next().await;
+    assert_eq!(model.questions(), ["one", "two"]);
 }
 
 /// The editor does not know this terminal, so the terminal itself edits the line.

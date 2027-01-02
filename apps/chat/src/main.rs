@@ -66,7 +66,7 @@ fn exit_at_signals() -> nix::Result<()> {
 /// editor. So nothing changes the terminal again before the program ends.
 extern "C" fn exit_at(signal: libc::c_int) {
     // SAFETY: the main thread exists until the program ends. POSIX allows these calls in a
-    // signal handler. `get` only reads, and `restore` is made for a signal handler.
+    // signal handler. `get` only reads, and both functions of `terminal` are made for it.
     unsafe {
         if let Some(&main) = MAIN_THREAD.get()
             && main != libc::pthread_self()
@@ -74,6 +74,7 @@ extern "C" fn exit_at(signal: libc::c_int) {
             libc::pthread_kill(main, signal);
             return;
         }
+        terminal::delete_input();
         terminal::restore();
         libc::_exit(if signal == libc::SIGINT {
             0

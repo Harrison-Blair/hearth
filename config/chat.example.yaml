@@ -3,4 +3,4 @@
 base_url: http://localhost:11434/v1  # root of an OpenAI-compatible API
 model: hearth-gemma4                 # model name sent to the service; AGENTS.md creates it
 # api_key_env: OPENROUTER_API_KEY    # variable or .env name that holds the key
-timeout_s: 30                        # longest silence of the model, in seconds
+timeout_s: 300                       # longest silence of the model, in seconds

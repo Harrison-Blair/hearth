@@ -44,7 +44,7 @@ fn the_example_explains_each_setting_and_loads() {
     assert_eq!(config.base_url.as_str(), "http://localhost:11434/v1");
     assert_eq!(config.model, "hearth-gemma4");
     assert_eq!(config.api_key, None);
-    assert_eq!(config.timeout, Duration::from_secs(30));
+    assert_eq!(config.timeout, Duration::from_secs(300));
 
     // The setting for the key works when its line is no comment any more.
     let text = text.replace("# api_key_env", "api_key_env");
