@@ -2,6 +2,7 @@
 
 use std::f32::consts::TAU;
 use std::sync::mpsc;
+use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, Device, ErrorKind, Host, StreamConfig};
@@ -11,6 +12,8 @@ const SAMPLE_RATE: u32 = 48_000;
 /// Two short rising notes: hertz, seconds, and the seconds in which the note decays.
 const NOTES: [(f32, f32, f32); 2] = [(659.26, 0.12, 0.12), (987.77, 0.28, 0.1)];
 const LOUDNESS: f32 = 0.3;
+/// The last output can go away while the tone plays. Then the tone has no end.
+const STALL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Error)]
 pub enum ToneError {
@@ -59,7 +62,8 @@ impl Speakers {
             None,
         )?;
         stream.play()?;
-        Ok(end.recv().expect("the stream still has the senders")?)
+        let end = end.recv_timeout(STALL);
+        Ok(end.map_err(|_| ToneError::NoSpeakers)??)
     }
 }
 
