@@ -3,11 +3,12 @@
 use std::time::{Duration, SystemTime};
 
 use hearth_config::ConfigError;
-use reqwest::{Response, StatusCode, header::HeaderMap};
+use reqwest::header::{AUTHORIZATION, HeaderMap};
+use reqwest::{Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
-use url::Url;
+use url::{Url, form_urlencoded};
 
 use crate::config::ChatConfig;
 
@@ -39,6 +40,8 @@ pub struct LlmClient {
     api_key: Option<String>,
     model: String,
     timeout: Duration,
+    /// What the cause of a failure must not show.
+    secrets: Vec<String>,
 }
 
 impl LlmClient {
@@ -55,17 +58,29 @@ impl LlmClient {
             .pool_idle_timeout(Duration::from_secs(5))
             .build()
             .map_err(|error| ConfigError::new(causes(&error)))?;
+        let mut secrets = Vec::from_iter(config.api_key.clone());
+        if let Some(password) = url.password() {
+            secrets.push(percent_decode(password));
+        }
+        // The HTTP library makes this header from the sign-in data of the URL.
+        let request = http.post(url.clone()).build();
+        let request = request.map_err(|error| ConfigError::new(causes(&error.without_url())))?;
+        if let Some(header) = request.headers().get(AUTHORIZATION) {
+            let header = String::from_utf8_lossy(header.as_bytes());
+            secrets.push(header.replacen("Basic ", "", 1));
+        }
         Ok(Self {
             http,
             url,
             api_key: config.api_key,
             model: config.model,
             timeout: config.timeout,
+            secrets,
         })
     }
 
     /// Gives each piece of the reply to `show` when it arrives, and returns the full reply.
-    /// The error is the cause of the failure, without the API key.
+    /// The error is the cause of the failure, without the secrets.
     pub async fn ask(
         &self,
         messages: &[ChatMessage],
@@ -80,10 +95,9 @@ impl LlmClient {
             }
             Ok(text)
         };
-        reply.await.map_err(|cause: String| match &self.api_key {
-            Some(key) => cause.replace(key, "[REDACTED]"),
-            None => cause,
-        })
+        reply
+            .await
+            .map_err(|cause: String| redact(&cause, &self.secrets))
     }
 
     /// Sends the request until a reply starts. A started reply is never asked for
@@ -265,6 +279,42 @@ impl Reply {
 fn error_message(error: &Value) -> Option<&str> {
     let message = error.get("message")?.as_str()?;
     Some(message).filter(|message| !message.is_empty())
+}
+
+/// Decodes the `%` codes of a part of a URL.
+fn percent_decode(text: &str) -> String {
+    // This is the decoder for forms, where `+` and `&` have a meaning of their own.
+    let text = text.replace('+', "%2B").replace('&', "%26");
+    let decoded = form_urlencoded::parse(text.as_bytes()).next();
+    decoded.map_or_else(String::new, |(text, _)| text.into_owned())
+}
+
+/// Hides each secret, also when the text has spaces or line breaks inside it.
+fn redact(text: &str, secrets: &[String]) -> String {
+    let is_visible = |c: &char| !c.is_whitespace() && !c.is_control();
+    let chars = text.char_indices().filter(|(_, c)| is_visible(c));
+    let chars: Vec<(usize, char)> = chars.collect();
+    let mut hidden = vec![false; text.len()];
+    for secret in secrets {
+        let secret: Vec<char> = secret.chars().filter(is_visible).collect();
+        if secret.is_empty() {
+            continue;
+        }
+        for found in chars.windows(secret.len()) {
+            if found.iter().map(|(_, c)| c).eq(&secret) {
+                hidden[found[0].0..=found[secret.len() - 1].0].fill(true);
+            }
+        }
+    }
+    let mut result = String::new();
+    for (start, c) in text.char_indices() {
+        if !hidden[start] {
+            result.push(c);
+        } else if start == 0 || !hidden[start - 1] {
+            result.push_str("[REDACTED]");
+        }
+    }
+    result
 }
 
 /// The message of an error and of each cause below it.

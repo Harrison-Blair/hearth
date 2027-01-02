@@ -8,11 +8,12 @@ publish.workspace = true
 [dependencies]
 hearth-config.workspace = true
 httpdate = "1.0.4"
-nix = { version = "0.32.0", features = ["poll", "term"] }
+nix = { version = "0.32.0", features = ["term"] }
 rand = "0.10.5"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "system-proxy"] }
 # Without `buffer-redux`, the editor loses the keys that come together with Enter.
-rustyline = { version = "19.0.0", default-features = false, features = ["buffer-redux"] }
+# Without `signal-hook`, it can lose a Ctrl-C that comes shortly after another key.
+rustyline = { version = "19.0.0", default-features = false, features = ["buffer-redux", "custom-bindings", "signal-hook"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { version = "1.55.1", features = ["rt-multi-thread", "signal", "sync", "time"] }
@@ -21,7 +22,7 @@ url.workspace = true
 [dev-dependencies]
 axum = "0.8.9"
 futures-util = "0.3.34"
-nix = { version = "0.32.0", features = ["signal"] }
+nix = { version = "0.32.0", features = ["poll", "signal"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
 tempfile.workspace = true
 tokio = { version = "1.55.1", features = ["io-util", "macros", "net", "process", "test-util"] }

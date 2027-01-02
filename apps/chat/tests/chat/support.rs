@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
@@ -37,6 +37,7 @@ pub struct Request {
 pub struct Model {
     pub url: String,
     bodies: Arc<Mutex<Vec<Value>>>,
+    headers: Arc<Mutex<Vec<HeaderMap>>>,
 }
 
 impl Model {
@@ -46,9 +47,12 @@ impl Model {
         R: Future<Output = Response> + Send + 'static,
     {
         let bodies = Arc::new(Mutex::new(Vec::new()));
+        let all_headers = Arc::new(Mutex::new(Vec::new()));
         let handler = {
             let bodies = bodies.clone();
+            let all_headers = all_headers.clone();
             move |headers: HeaderMap, Json(body): Json<Value>| {
+                all_headers.lock().unwrap().push(headers.clone());
                 let mut bodies = bodies.lock().unwrap();
                 bodies.push(body);
                 let number = bodies.len();
@@ -59,7 +63,11 @@ impl Model {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        Self { url, bodies }
+        Self {
+            url,
+            bodies,
+            headers: all_headers,
+        }
     }
 
     /// A model that always gives the same reply.
@@ -94,6 +102,14 @@ impl Model {
     /// The bodies of all requests until now.
     pub fn requests(&self) -> Vec<Value> {
         self.bodies.lock().unwrap().clone()
+    }
+
+    /// The `Authorization` headers of the last request.
+    pub fn credentials(&self) -> Vec<String> {
+        let headers = self.headers.lock().unwrap();
+        let credentials = headers.last().unwrap().get_all(header::AUTHORIZATION);
+        let text = |value: &HeaderValue| value.to_str().unwrap().to_owned();
+        credentials.iter().map(text).collect()
     }
 }
 

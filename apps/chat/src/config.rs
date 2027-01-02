@@ -34,8 +34,7 @@ impl ChatConfig {
     pub fn load(path: &Path, environment: &Environment) -> Result<Self, ConfigError> {
         let mut config: Self = hearth_config::load(path, "HEARTH_CHAT__", environment)?;
         if let Some(name) = &config.api_key_env {
-            // The service ignores spaces around the key. With them, the chat would not find
-            // the key in an error of the service.
+            // The service ignores spaces around the key.
             let key = environment.get(name).map(str::trim);
             let Some(key) = key.filter(|key| !key.is_empty()) else {
                 // The setting can hold the key itself by mistake, so do not show it.

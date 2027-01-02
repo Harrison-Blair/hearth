@@ -5,7 +5,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::process::Stdio;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::http::StatusCode;
@@ -15,7 +15,7 @@ use nix::poll::{PollFd, PollFlags, poll};
 use nix::pty::openpty;
 use nix::sys::signal::{Signal, kill};
 use nix::sys::termios::{Termios, tcgetattr};
-use nix::unistd::{Pid, setsid};
+use nix::unistd::{Pid, setsid, write};
 use serde_json::json;
 use tempfile::TempDir;
 use tokio::process::{Child, Command};
@@ -39,9 +39,11 @@ struct Terminal {
     /// The side of the program. The test uses it to look at the settings and the input.
     inside: OwnedFd,
     settings_before: Termios,
-    screen: mpsc::UnboundedReceiver<Vec<u8>>,
-    /// What came to the screen after the text that the test saw last.
-    unseen: String,
+    output: mpsc::UnboundedReceiver<Vec<u8>>,
+    /// All text that came to the screen.
+    screen: String,
+    /// The end of the text that the test saw last.
+    seen: usize,
 }
 
 impl Terminal {
@@ -72,7 +74,7 @@ impl Terminal {
 
         let keyboard = File::from(terminal.master);
         let mut output = keyboard.try_clone().unwrap();
-        let (sender, screen) = mpsc::unbounded_channel();
+        let (sender, received) = mpsc::unbounded_channel();
         thread::spawn(move || {
             let mut bytes = [0; 1024];
             // The read fails when the test has ended.
@@ -88,8 +90,9 @@ impl Terminal {
             keyboard,
             inside: terminal.slave,
             settings_before,
-            screen,
-            unseen: String::new(),
+            output: received,
+            screen: String::new(),
+            seen: 0,
         }
     }
 
@@ -101,16 +104,17 @@ impl Terminal {
     async fn see(&mut self, text: &str) {
         let reading = async {
             loop {
-                if let Some(start) = self.unseen.find(text) {
-                    self.unseen.drain(..start + text.len());
+                if let Some(start) = self.screen[self.seen..].find(text) {
+                    self.seen += start + text.len();
                     return;
                 }
-                let bytes = self.screen.recv().await.unwrap();
-                self.unseen.push_str(&String::from_utf8(bytes).unwrap());
+                let bytes = self.output.recv().await.unwrap();
+                self.screen.push_str(&String::from_utf8(bytes).unwrap());
             }
         };
         let result = timeout(SOON, reading).await;
-        assert!(result.is_ok(), "no {text:?} in {:?}", self.unseen);
+        let unseen = &self.screen[self.seen..];
+        assert!(result.is_ok(), "no {text:?} in {unseen:?}");
     }
 
     /// Waits until the terminal has a complete line or the end of the input for the program.
@@ -139,6 +143,11 @@ impl Terminal {
         let status = status.expect("the program still runs").unwrap();
         assert_eq!(status.code(), Some(0));
         assert_eq!(tcgetattr(&self.inside).unwrap(), self.settings_before);
+        // The special paste mode of the editor is off.
+        write(&self.inside, b"the end").unwrap();
+        self.see("the end").await;
+        let [on, off] = ["\x1b[?2004h", "\x1b[?2004l"].map(|code| self.screen.rfind(code));
+        assert!(on <= off, "{:?}", self.screen);
     }
 }
 
@@ -252,9 +261,10 @@ async fn lines_that_are_typed_during_a_reply_are_the_next_questions() {
     reply.send(piece("first") + &finish()).unwrap();
     drop(reply);
 
-    for (mark, text) in [("> two\r\n", "second"), ("> three\r\n", "third")] {
+    for (question, text) in [("two", "second"), ("three", "third")] {
         let reply = replies.next().await;
-        terminal.see(mark).await;
+        terminal.see("> ").await;
+        terminal.see(question).await;
         reply.send(piece(text) + &finish()).unwrap();
         drop(reply);
         terminal.see(text).await;
@@ -266,6 +276,62 @@ async fn lines_that_are_typed_during_a_reply_are_the_next_questions() {
     terminal.type_keys("ur\r");
     replies.next().await;
     assert_eq!(model.questions(), ["one", "two", "three", "four"]);
+}
+
+#[tokio::test]
+async fn a_tab_at_the_prompt_is_a_part_of_the_question() {
+    let model = Model::replying(&["ok"]).await;
+    let mut terminal = Terminal::start(&model);
+    terminal.see("> ").await;
+    terminal.type_keys("cost\tprice\r");
+    terminal.see("ok\r\n").await;
+    assert_eq!(model.questions(), ["cost\tprice"]);
+}
+
+/// A slow connection can bring Enter and the next keys at once, before the reply starts.
+#[tokio::test]
+async fn keys_before_and_during_a_reply_keep_their_order() {
+    for (before, during, questions) in [
+        ("one\rt", "wo\r", &["one", "two"][..]),
+        ("one\rtwo\r", "three\r", &["one", "two", "three"]),
+        ("one\rtwo\r", "", &["one", "two"]),
+    ] {
+        let (model, mut replies) = Model::by_hand().await;
+        let mut terminal = Terminal::start(&model);
+        terminal.see("> ").await;
+        terminal.type_keys(before);
+        let reply = replies.next().await;
+        terminal.type_keys(&format!("{during}{CTRL_D}"));
+        terminal.input_waits().await;
+        reply.send(finish()).unwrap();
+        drop(reply);
+        for _ in 1..questions.len() {
+            replies.next().await.send(finish()).unwrap();
+        }
+        terminal.ends().await;
+        assert_eq!(model.questions(), questions);
+    }
+}
+
+#[tokio::test]
+async fn a_tab_that_is_typed_during_a_reply_is_a_part_of_the_question() {
+    // Enter comes during the reply or after it.
+    for (during, after) in [("cost\tprice\r", ""), ("cost\tprice", "\r")] {
+        let (model, mut replies) = Model::by_hand().await;
+        let mut terminal = Terminal::start(&model);
+        terminal.see("> ").await;
+        terminal.type_keys("one\r");
+        let reply = replies.next().await;
+        terminal.type_keys(during);
+        terminal.see("price").await;
+        reply.send(finish()).unwrap();
+        drop(reply);
+        terminal.see("> ").await;
+        terminal.see("price").await;
+        terminal.type_keys(after);
+        replies.next().await;
+        assert_eq!(model.questions(), ["one", "cost\tprice"]);
+    }
 }
 
 #[tokio::test]
@@ -350,6 +416,34 @@ async fn the_key_ctrl_c_ends_the_chat() {
 async fn the_signal_of_ctrl_c_ends_the_chat() {
     for name in ["xterm-256color", "dumb"] {
         ctrl_c_ends_the_chat(|terminal| terminal.interrupt(), name).await;
+    }
+}
+
+/// The model is silent, so the chat must not wait for the reply.
+#[tokio::test]
+async fn ctrl_c_together_with_enter_ends_the_chat() {
+    let (model, _replies) = Model::by_hand().await;
+    let mut terminal = Terminal::start(&model);
+    terminal.see("> ").await;
+    terminal.type_keys(&format!("one\r{CTRL_C}"));
+    terminal.ends().await;
+}
+
+/// The signal can come while the editor still handles the key before it. One try shows a
+/// lost signal only sometimes.
+#[tokio::test]
+async fn ctrl_c_shortly_after_enter_ends_the_chat() {
+    for delay_us in (0..100).step_by(4) {
+        let (model, _replies) = Model::by_hand().await;
+        let mut terminal = Terminal::start(&model);
+        terminal.see("> ").await;
+        // The prompt is there shortly before the program waits for a key.
+        sleep(Duration::from_millis(30)).await;
+        terminal.type_keys("one\r");
+        let typed = Instant::now();
+        while typed.elapsed() < Duration::from_micros(delay_us) {}
+        terminal.type_keys(CTRL_C);
+        terminal.ends().await;
     }
 }
 

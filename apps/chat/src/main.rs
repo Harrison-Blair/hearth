@@ -13,11 +13,15 @@ use hearth_chat::history::History;
 use hearth_chat::llm::LlmClient;
 use hearth_config::Environment;
 use nix::sys::termios::{SetArg, tcgetattr, tcsetattr};
+use nix::unistd::write;
 use tokio::runtime::Runtime;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 
 use terminal::Terminal;
+
+/// Ends the mode in which a terminal marks a paste. The editor starts it.
+const PASTE_MODE_OFF: &[u8] = b"\x1b[?2004l";
 
 fn main() -> ExitCode {
     match run() {
@@ -48,17 +52,17 @@ fn run() -> Result<(), Box<dyn Error>> {
     result
 }
 
-/// Ends the program at Ctrl-C, except while the line editor runs: the editor takes the key
-/// and the signal itself.
+/// Ends the program at Ctrl-C, also while the line editor runs.
 fn exit_at_ctrl_c(runtime: &Runtime, edits: bool) -> Result<(), Box<dyn Error>> {
     let _context = runtime.enter();
     let mut ctrl_c = signal(SignalKind::interrupt())?;
     let settings = edits.then(|| tcgetattr(io::stdin())).transpose()?;
     runtime.spawn(async move {
         ctrl_c.recv().await;
-        // The signal can come when the editor has just changed the terminal.
+        // The editor has changed the terminal if it still runs.
         if let Some(settings) = settings {
             let _ = tcsetattr(io::stdin(), SetArg::TCSANOW, &settings);
+            let _ = write(io::stdout(), PASTE_MODE_OFF);
         }
         process::exit(0);
     });

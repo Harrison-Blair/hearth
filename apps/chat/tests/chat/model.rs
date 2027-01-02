@@ -10,7 +10,7 @@ use hearth_chat::history::History;
 use hearth_chat::llm::LlmClient;
 use hearth_config::Environment;
 use serde_json::json;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use crate::support::{
     self, KEY, Model, command, failure, finish, folder, piece, reply, run, settings, slowly,
@@ -82,39 +82,88 @@ async fn a_failure_shows_its_cause_and_the_next_question_works() {
     );
 }
 
-/// A model that shows the header with the key in its error.
-async fn refusing_model() -> Model {
-    Model::start(|request| async move {
-        let header = request.headers["authorization"].to_str().unwrap();
-        let message = format!("invalid authorization header: {header}");
+/// A model that quotes its credentials and this text in its error, with `gap` after each
+/// 10 characters.
+async fn refusing_model(text: &'static str, gap: &'static str) -> Model {
+    Model::start(move |request| async move {
+        let headers = request.headers.get_all("authorization").iter();
+        let mut words: Vec<&str> = headers
+            .flat_map(|header| header.to_str().unwrap().split(' '))
+            .collect();
+        words.push(text);
+        let wrapped = words.iter().map(|word| {
+            let letters: Vec<char> = word.chars().collect();
+            let lines: Vec<String> = letters.chunks(10).map(String::from_iter).collect();
+            lines.join(gap)
+        });
+        let message = format!("refused: {}", wrapped.collect::<Vec<_>>().join(", "));
         let body = json!({"error": {"message": message}});
         (StatusCode::UNAUTHORIZED, Json(body)).into_response()
     })
     .await
 }
 
+const GAPS: [&str; 4] = ["", " ", "\n", "\r\n\t"];
+
 #[tokio::test]
 async fn spaces_around_the_api_key_do_not_count() {
-    let model = refusing_model().await;
+    let model = refusing_model("", "").await;
     let error = ask_with_key(&model.url, &format!(" {KEY}\t ")).await;
+    assert_eq!(model.credentials(), [format!("Bearer {KEY}")]);
     assert_eq!(
         error.unwrap_err(),
-        "Error code: 401 - invalid authorization header: Bearer [REDACTED]"
+        "Error code: 401 - refused: Bearer, [REDACTED], "
     );
 }
 
 #[tokio::test]
 async fn an_error_never_shows_the_api_key() {
-    let model = refusing_model().await;
-    let folder = folder(&format!("{}api_key_env: STUB_KEY\n", settings(&model.url)));
-    let mut chat = command(folder.path());
-    let (code, output, errors) = run(chat.env("STUB_KEY", KEY), "hi\n").await;
-    assert_eq!((code, output.as_str()), (Some(0), "> \n> "));
-    assert_eq!(
-        errors,
-        "error [llm_unavailable]: The assistant is unavailable. Try again.\n  \
-         Error code: 401 - invalid authorization header: Bearer [REDACTED]\n"
-    );
+    for gap in GAPS {
+        let model = refusing_model("", gap).await;
+        let folder = folder(&format!("{}api_key_env: STUB_KEY\n", settings(&model.url)));
+        let mut chat = command(folder.path());
+        let (code, output, errors) = run(chat.env("STUB_KEY", KEY), "hi\n").await;
+        assert_eq!((code, output.as_str()), (Some(0), "> \n> "));
+        assert_eq!(model.credentials(), [format!("Bearer {KEY}")]);
+        assert_eq!(
+            errors,
+            "error [llm_unavailable]: The assistant is unavailable. Try again.\n  \
+             Error code: 401 - refused: Bearer, [REDACTED],\n",
+            "{gap:?}"
+        );
+    }
+}
+
+/// The user name and the password of this URL are `user` and `pä ss+wörd&1=@%2`.
+fn with_sign_in(url: &str) -> String {
+    url.replace("://", "://user:p%C3%A4%20ss+w%C3%B6rd&1=%40%252@")
+}
+
+const PASSWORD: &str = "pä ss+wörd&1=@%2";
+/// The user name and the password as the HTTP library sends them.
+const BASIC: &str = "dXNlcjpww6Qgc3Mrd8O2cmQmMT1AJTI=";
+
+#[tokio::test]
+async fn an_error_never_shows_the_sign_in_data_of_the_url() {
+    for gap in GAPS {
+        let model = refusing_model(PASSWORD, gap).await;
+        let error = ask(&with_sign_in(&model.url)).await.unwrap_err();
+        let credentials = [format!("Basic {BASIC}"), format!("Bearer {KEY}")];
+        assert_eq!(model.credentials(), credentials);
+        assert_eq!(
+            error, "Error code: 401 - refused: Basic, [REDACTED], Bearer, [REDACTED], [REDACTED]",
+            "{gap:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_url_with_sign_in_data_works() {
+    let model = Model::replying(&["Hi there."]).await;
+    let folder = folder(&settings(&with_sign_in(&model.url)));
+    let result = run(&mut command(folder.path()), "hello\n").await;
+    assert_eq!(result, (Some(0), "> Hi there.\n> ".into(), String::new()));
+    assert_eq!(model.credentials(), [format!("Basic {BASIC}")]);
 }
 
 #[tokio::test]
@@ -260,6 +309,17 @@ async fn a_model_that_does_not_answer_is_tried_again() {
 }
 
 #[tokio::test]
+async fn a_slow_first_answer_inside_the_limit_needs_one_request() {
+    let model = Model::start(|_| async {
+        sleep(Duration::from_millis(700)).await;
+        reply(&["slow"])
+    })
+    .await;
+    assert_eq!(ask(&model.url).await.unwrap(), "slow");
+    assert_eq!(model.requests().len(), 1);
+}
+
+#[tokio::test]
 async fn a_long_reply_is_not_cut() {
     let model = Model::start(|_| async {
         let mut parts = vec![(300, piece("x")); 10];
@@ -316,7 +376,7 @@ async fn events_can_be_split_anywhere() {
 }
 
 #[tokio::test]
-async fn sign_in_data_in_the_url_is_used_but_not_logged() {
+async fn a_failed_connection_does_not_show_the_password_of_the_url() {
     let error = ask("http://user:url-password@127.0.0.1:9/v1").await;
     let detail = error.unwrap_err();
     assert!(!detail.contains("url-password"), "{detail}");
